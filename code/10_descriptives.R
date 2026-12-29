@@ -10,8 +10,9 @@
 # Output: LaTeX tables in <DIR_OUTPUT>/Tablas and figures in
 #         <DIR_OUTPUT>/Gráficos
 #
-# Figures are written to a temporary folder first and copied afterwards,
-# because the sync client locks files while a plot is being written.
+# Sections 2 to 5 write their figures to a temporary folder first and copy them
+# afterwards, because the sync client locks files while a plot is being
+# written. Section 1 writes its figures directly to the output folder.
 #
 # The five sections are independent: each reads the panel it needs and sets up
 # its own brand groups, products and regime breaks, so any one of them can be
@@ -244,7 +245,8 @@ cuit_boca_bandera <- unique(
 # three counts is the point of the block.
 #
 # Counts of outlets are counts of distinct nro_inscripcion, never of rows: the
-# panel has one row per outlet, product, channel and month.
+# panel has one row per outlet, product, channel and month, apart from the
+# records that share a key (see README).
 # Table 1: overall snapshot of the panel
 # Read it next to tables 3 to 5: the number of operators depends on which
 # identifier is used, and these rows show by how much.
@@ -1025,8 +1027,9 @@ ggsave(
 )
 
 # Table 12: average, minimum and maximum monthly share by harmonized type
-# Averaged over every month of the panel. A category whose minimum and maximum
-# lie far apart is one whose weight moved over the period.
+# Averaged over the months in which the type has at least one outlet. A
+# category whose minimum and maximum lie far apart is one whose weight moved
+# over the period.
 tabla_12 <- comp_h[
   , .(
     share_promedio = mean(share, na.rm = TRUE),
@@ -1071,9 +1074,14 @@ cat("- g7_area_share_tipo_negocio_raw.png\n")
 # tails of the volume distribution. Nothing is corrected here; the cleaning is
 # in 02_clean_volume.R and 03_clean_prices.R.
 #
+# 02_clean_volume.R drops the records with missing volume and those below 1e-3,
+# so the missing and zero shares of volume are zero by construction. Tables 13
+# and 14 still report both and table 17 the share of zeros, as a check.
+#
 # Shares are taken over rows of the panel, so a product reported in many months
 # weighs more than one reported in few.
-# Prices and volume may come as character; anything that does not parse is NA
+# Prices are stored as text and volume is already numeric after
+# 02_clean_volume.R. Anything that does not parse is NA.
 parse_num_safe <- function(x) {
   x <- trimws(as.character(x))
   x[x %in% c("", "NA", "N/A", "NULL", "N/D", "ND")] <- NA_character_
@@ -1094,6 +1102,7 @@ eess[, volumen_num := parse_num_safe(volumen)]
 
 # Table 13: share of missing values and zeros in prices and volume.
 # Shares of zeros are taken over non-missing observations.
+# The two volume rows are zero by construction and are kept as a check.
 # precio_surtidor is the posted pump price; the other two are the same price
 # with and without taxes.
 n_total_obs <- nrow(eess)
@@ -1197,8 +1206,9 @@ save_tex_table(
 )
 
 # Table 15: the 25 records with the largest volume
-# volumen_original is kept beside the parsed value so a suspect record can be
-# checked against the string the outlet actually filed.
+# volumen_original repeats the cleaned value as text. 02_clean_volume.R
+# overwrites volumen with the numeric value, and the panel does not keep the
+# string the outlet filed.
 tabla_15 <- eess[
   !is.na(volumen_num),
   .(
@@ -1307,8 +1317,8 @@ eess_gp <- eess[!is.na(grupo_producto)]
 eess_gp[, grupo_producto := factor(grupo_producto, levels = c("Naftas", "GNC", "Gasoil"))]
 
 # Table 17: volume by broad product group
-# The share of zeros and the distance between p50 and the maximum are the two
-# things the histograms below draw.
+# The distance between p50 and the maximum is what the histograms below draw.
+# share_ceros is zero by construction and is kept as a check.
 tabla_17 <- eess_gp[
   !is.na(volumen_num),
   .(
@@ -1376,8 +1386,8 @@ ggsave(
 )
 
 # Figure 9: histogram of log10(volume), positive volumes only
-# Zeros drop out of the log, so this histogram holds fewer observations than
-# figure 8; figure 10 keeps them by using log(1 + volume).
+# The panel does not hold any zero volume, so this histogram has the same
+# observations as figure 8. Figure 10 draws log(1 + volume).
 g9 <- ggplot(
   eess_gp[!is.na(volumen_num) & volumen_num > 0],
   aes(x = log10(volumen_num))
@@ -1401,7 +1411,7 @@ ggsave(
   bg = "white"
 )
 
-# Figure 10: histogram of log(1 + volume), which keeps the zeros
+# Figure 10: histogram of log(1 + volume)
 g10 <- ggplot(
   eess_gp[!is.na(volumen_num)],
   aes(x = log1p(volumen_num))
@@ -1689,6 +1699,9 @@ save_tex_table(
 
 # Table 24: top 20 normalized operators by volume-weighted price. Operators with
 # zero total volume have an undefined weighted price and are dropped.
+# precio_ponderado mixes products, channels and twenty years of nominal prices,
+# as in table 20. This table is sorted on it, and the order depends on the
+# years and products in which each operator sold.
 tabla_25 <- eess[
   !is.na(operador_norm),
   .(
@@ -2086,8 +2099,9 @@ cat("- g15_top10_banderas_ultimo_anio_volumen.png\n")
 
 # 2. Price gap: YPF against the private brands ----
 
-# Robustness checks (figures R1-R4) of figure 1, the price gap between YPF (the
-# state-controlled firm) and rival brands.
+# Robustness checks (figures R1-R4) of the price gap between YPF (the
+# state-controlled firm) and rival brands, the gap that the front-page figure of
+# the README draws (Figure 1 of figure_readme.R).
 #
 # Input:  eess_all_cleaned7_alternative_sinceappearance.rds
 #         (boca (outlet) x product x channel x month)
@@ -2141,6 +2155,9 @@ b <- readRDS(BASE); setDT(b)
 b <- b[canal_de_comercializacion=="Al público"]
 b[, precio := suppressWarnings(as.numeric(as.character(precio_sin_impuestos)))]
 b <- b[!is.na(precio) & precio>0 & producto %in% PRODS]
+# The panel does not have any missing or empty bandera. A missing one would give
+# NA in es_shell and in grupo, and the four means of its cell would come out NA.
+# An empty one would go to "Otras". Sections 3 and 4 build grupo the same way.
 b[, es_shell := bandera=="SHELL C.A.P.S.A."]
 b[, grupo := fifelse(bandera=="YPF","YPF",
               fifelse(bandera %in% PRIV,"Priv",
@@ -2209,10 +2226,12 @@ gR2 <- ggplot(r2, aes(periodo_dt, gap, color=grp)) +
 # R3. Gap within locality, by regime, with 95% CI clustered by locality ----
 # The gap is first averaged within locality, so the standard error of the mean
 # across localities treats each locality as one cluster.
+# Localities are keyed with their province, since two provinces can use the
+# same name.
 # One estimate per regime instead of a monthly line, so the question becomes
 # whether the gap moved when the policy did.
 r3build <- function(col, lab){
-  loc <- cm[!is.na(get(col)), .(g=mean(get(col))), by=.(producto,regime,localidad)]
+  loc <- cm[!is.na(get(col)), .(g=mean(get(col))), by=.(producto,regime,provincia,localidad)]
   loc[, .(est=mean(g), se=sd(g)/sqrt(.N), nloc=.N), by=.(producto,regime)][, grp:=lab]
 }
 # Two comparisons in the same figure, YPF and the blancas, each against the
@@ -2345,10 +2364,18 @@ f[, nucleo := fifelse(provincia %in% NUCLEO, "Núcleo pampeano", "Periferia")]
 
 # Taxed and tax-exempt sales: the 0/1 flag `excentos` splits each cell into a
 # taxed and an exempt row. The unit is boca (outlet) x product x month, so
-# volumes are summed.
+# volumes are summed. The sum also takes in the other records that share a key
+# (see README).
 pm <- f[, .(vol = sum(vol), n_filas = .N),
         by = .(nro_inscripcion, producto, periodo_dt, provincia, departamento,
                localidad, bandera, grupo, nucleo, cuit)]
+# The by also carries attributes of the outlet. An outlet-product-month whose
+# records differ in one of them would stay on more than one row of pm and be
+# counted twice in Q1. n_split counts the rows of pm that repeat an
+# outlet-product-month and has to be zero.
+key_pm  <- c("nro_inscripcion", "producto", "periodo_dt")
+n_split <- sum(duplicated(pm, by = key_pm))
+stopifnot(n_split == 0)
 # tt numbers the months from January 2004, so consecutive reports differ by
 # one and any larger step is a month with no row.
 pm[, tt := (year(periodo_dt) - 2004L) * 12L + month(periodo_dt)]
@@ -2362,13 +2389,14 @@ pm[, mercado := paste0(provincia, "||", departamento)]
 # and how many markets and months the sample covers.
 cat("Sample\n")
 cat("focal rows:", fmt_n(nrow(f)), "| outlet x product x month:", fmt_n(nrow(pm)),
-    "(collapsed", nrow(f) - nrow(pm), "taxed/exempt rows)\n")
+    "(collapsed", nrow(f) - nrow(pm), "rows sharing a key)\n")
+cat("rows of pm that repeat an outlet-product-month:", n_split, "\n")
 cat("outlets:", uniqueN(pm$nro_inscripcion), "| markets (province x department):", uniqueN(pm$mercado),
     "| distinct department names:", uniqueN(pm$departamento),
     "| months:", uniqueN(pm$periodo_dt), "\n\n")
 
 # Q1. Reporting gaps in the panel (table 29, figQ1) ----
-# A missing outlet-month is a month inside the active span of the outlet (first
+# A missing series-month is a month inside the active span of a series (first
 # to last appearance) with no row. The data hold no zeros, because cleaned3_cut
 # (02_clean_volume.R) keeps volume >= 1e-3, so "did not report"
 # and "sold nothing" cannot be told apart.
@@ -2420,8 +2448,10 @@ save_tex_table(tab29, fs::path(DIR_TABLES, "29_huecos_reporte_panel.tex"),
 
 # Figure Q1: outlets observed vs. active (inside their span), by month
 # act expands each series to every month of its span, so the "activas" line
-# counts the outlets that should have reported. The distance between the two
-# lines is the missing outlet-months of table 29, drawn month by month.
+# counts the outlets that should have reported. The figure counts an outlet as
+# observed when it reports at least one of the two products, so the distance
+# between the two lines is a lower bound on the missing series-months of
+# table 29.
 act   <- sp[, .(tt = seq.int(tt0, tt1)), by = .(nro_inscripcion, producto)]
 q1    <- merge(act[, .(activas = uniqueN(nro_inscripcion)), by = tt],
                pm[, .(observadas = uniqueN(nro_inscripcion)), by = tt], by = "tt", all.x = TRUE)
@@ -2447,23 +2477,35 @@ ggsave(fs::path(DIR_TMP, "figQ1_huecos_panel.png"), gQ1, width = 9, height = 4.6
 
 # Volume cap for the quantity analyses (Q2-Q4) ----
 # A retail outlet does not sell more than about 3,000 m3 a month (100,000 litres
-# a day). Larger values are wholesale or depot deliveries misclassified into the
-# "Al público" channel: they recur at fixed locations (Perdriel, Mendoza, next to
-# the Luján de Cuyo refinery; the city of Buenos Aires; Posadas) and reach about
-# 850,000 m3 a month for a single outlet. The median outlet-month is stable
-# (36-91 m3) and there is no change of units, so the problem is only the tail.
-# With the cap, national annual volume of the two focal products is 10-17.5
-# million m3, in line with actual consumption; without it, 222 million.
+# a day). Larger values have two causes, described in the README. Some outlets
+# report about a thousand times too much in nearly every month, as if they filed
+# litres where the form asks for cubic metres. The other values are wholesale or
+# depot deliveries misclassified into the "Al público" channel: they recur at
+# fixed locations (Perdriel, Mendoza, next to the Luján de Cuyo refinery; the
+# city of Buenos Aires; Posadas) and reach about 850,000 m3 a month for a single
+# outlet, apart from one record of 7.5 million m3 (Ayacucho, September 2008). The
+# median outlet-product-month is between 36 and 91 m3 in every year, so the
+# problem is only the tail.
+# With the cap, national annual volume of the two focal products is 7-12
+# million m3 from 2005 to 2024. Without it, the 2024 total is above 222 million.
+# Both series are printed below by year.
+# The cap drops every outlet-product-month above 3,000 m3, from both groups
+# alike. It is descriptive only, and the rule for the model sample is still open
+# (see docs/open_issues.md).
 #
 # The cap is not applied to `pm`: Q1 measures reporting (whether the row exists),
 # not magnitudes, and dropping outlet-months by volume would inflate the gaps.
 # pmv, the capped table, is what Q2 to Q4 use; pm, uncapped, stays for Q1.
 VOL_CAP <- 3000
 pmv <- pm[vol <= VOL_CAP]
-cat(sprintf("\nVolume cap (Q2-Q4)\ndropped %s of %s outlet-months (%.2f%%) | total volume from %s to %s thousand m3\n",
+cat(sprintf("\nVolume cap (Q2-Q4)\ndropped %s of %s outlet-product-months (%.2f%%) | total volume from %s to %s thousand m3\n",
             fmt_n(nrow(pm) - nrow(pmv)), fmt_n(nrow(pm)),
             100 * (nrow(pm) - nrow(pmv)) / nrow(pm),
             fmt_n(round(sum(pm$vol) / 1e3)), fmt_n(round(sum(pmv$vol) / 1e3))))
+# Annual volume of the two focal products, the totals the comment above quotes
+cat("\nAnnual volume (m3), uncapped and capped\n")
+print(pm[, .(uncapped = sum(vol), capped = sum(vol[vol <= VOL_CAP])),
+         by = .(anio = year(periodo_dt))][order(anio)])
 
 # Q2. Market shares: volume vs. number of outlets (table 30, figQ2) ----
 # The same market share measured two ways: the share of outlets a group holds
@@ -2512,8 +2554,8 @@ ggsave(fs::path(DIR_TMP, "figQ2_share_ypf_volumen_vs_bocas.png"), gQ2, width = 9
 # Q3. Volume HHI by market (table 31, figQ3) ----
 # Firm definition: branded stations compete as one brand, while blancas
 # (unbranded) are independent, one firm per CUIT (tax id) or per outlet when the
-# CUIT is missing. Same convention as the market-definition diagnostics in
-# 06_markets.R.
+# CUIT is missing. The figures quoted in the header of 06_markets.R count every
+# unbranded station as its own firm.
 pmv[, firma := fifelse(grupo == "Blancas",
                       paste0("BLANCA::", fifelse(is.na(cuit) | trimws(cuit) == "",
                                                  as.character(nro_inscripcion), as.character(cuit))),
@@ -2565,8 +2607,8 @@ ggsave(fs::path(DIR_TMP, "figQ3_hhi_volumen_nucleo_periferia.png"), gQ3, width =
 # Q4. Outlet size: monthly volume per outlet (table 32, figQ4) ----
 # How large an outlet is, measured by the volume it sells in a month:
 # percentiles by brand group in table 32, the whole density on a log scale in
-# figQ4. This feeds the market size of the demand model, so the cap above bears
-# directly on it.
+# figQ4. The market size of the demand model does not use this cap:
+# 11_demand_sample.R reads the volumes without it.
 tab32 <- pmv[grupo != "Otras",
             .(`Boca-mes` = .N, `p25` = round(quantile(vol, .25)), `Mediana` = round(median(vol)),
               `p75` = round(quantile(vol, .75)), `p95` = round(quantile(vol, .95))),
@@ -2606,6 +2648,8 @@ cat("figures copied:", sum(ok), "/", length(figs), "to", as.character(DIR_FIGURE
 #
 # Input:  eess_all_cleaned7_alternative_sinceappearance_con_crosswalk.rds
 # Output: tables 33-34 (Tablas/), figC1 and figC2 (Gráficos/)
+#         (the titles drawn on figC1 and figC2 carry the labels of their
+#         blocks, C2 and C3)
 #
 # The question behind the section is which characteristics can identify a taste
 # coefficient. Anything that varies only between markets is absorbed by the
@@ -2655,8 +2699,9 @@ f[, vol := suppressWarnings(as.numeric(as.character(volumen)))]
 f[, precio := suppressWarnings(as.numeric(as.character(precio_sin_impuestos)))]
 f <- f[!is.na(vol) & vol>0]
 f[, mercado := paste0(provincia,"||",departamento)]
-# dual marks outlets that also sell CNG, co those run by the chain itself
-# rather than by a dealer, and ruta those whose address is on a highway.
+# dual marks outlets whose business type is dual, liquid fuels with CNG or with
+# GLPA, co those run by the chain itself rather than by a dealer, and ruta those
+# whose address is on a highway.
 f[, dual := grepl("Duales", tipo_negocio_h_since)]
 f[, co   := grepl(CO_PAT, toupper(operador))]
 f[, ruta := grepl(RUTA_PAT, toupper(iconv(as.character(direccion),"","ASCII//TRANSLIT")))]
@@ -2704,6 +2749,8 @@ save_tex_table(tab33, fs::path(DIR_TABLES, "33_inventario_caracteristicas.tex"),
 # between-market part, over market-months with at least two outlets. figC1
 # ranks the characteristics by the within share: the larger it is, the better
 # identified the taste coefficient.
+# Size (lvol) is the log of the outlet's volume summed over the two focal
+# products, without the cap of section 3.
 bm[, `:=`(is_ypf=as.numeric(bandera=="YPF"), is_blanca=as.numeric(bandera %in% BLANCA), lvol=log(vol))]
 d <- bm[nboc>=2]
 # Share of the variance of x that is within groups g

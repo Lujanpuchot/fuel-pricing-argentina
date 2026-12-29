@@ -2,11 +2,14 @@
 # Diagnostics on the cleaned panel: distributions of volume and of the three
 # price variables, outlier counts, figures. The panel itself is not modified.
 #
-# This is where the thresholds used in 02_clean_volume.R and 03_clean_prices.R
-# come from: which volumes are implausible for each product family, and which
-# prices are corrupt rather than merely extreme. It is not part of the pipeline
-# and run_all.R does not call it; run it after 02_clean_volume.R to reproduce
-# the evidence.
+# The input is the panel that 02_clean_volume.R saves. Volume is described as
+# that script leaves it. The rows it dropped are not in this panel, and this
+# script cannot show them. The three price variables are described before
+# 03_clean_prices.R drops the records with extreme pre-tax prices. The volume
+# cutoffs are derived inside 02_clean_volume.R and the price cutoffs inside
+# 03_clean_prices.R, from the diagnostics each script runs before it applies
+# its rule. This script is not part of the pipeline and run_all.R does not call
+# it; run it after 02_clean_volume.R.
 #
 # Input:  eess_all_cleaned3_cut.rds
 # Output: figures (.png) and workbooks of summary tables (.xlsx) in the folders
@@ -1345,6 +1348,8 @@ print(quant_global)
 
 ## Near-zero prices ----
 
+# 03_clean_prices.R drops zeros and positive prices of 0.1 or less. In this
+# table those are the bands "0" to "(0.01,0.1]".
 eess_price[
   , banda_precio_chico := fifelse(
     is.na(precio_num), NA_character_,
@@ -1493,6 +1498,8 @@ print(res_anio_producto)
 
 ## Highest and lowest prices ----
 
+# top_max lists the 300 highest prices. 03_clean_prices.R drops the ones above
+# 100,000.
 top_max <- eess_price[
   !is.na(precio_num)
 ][order(-precio_num),
