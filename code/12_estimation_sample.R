@@ -15,9 +15,8 @@
 # are shared by two departments each, because the INDEC vintage predates the
 # splits: Chascomús and Lezama share 6217, Río Grande and Tolhuin share 94007,
 # and Laguna Seca is a neighbourhood inside Corrientes Capital, 18021. Left
-# alone, both members of each pair would be given the population of the pair,
-# and the market size would count the same people twice. SHARED_CODE decides
-# what to do about it.
+# alone, both members of each pair would be given the population of the pair.
+# SHARED_CODE decides what to do about it.
 #
 # The second is the grain. Station variables are one row per outlet, or per
 # outlet and year; a product in this file is a brand and a grade in a department
@@ -41,8 +40,8 @@ DIR_COV <- DIR_COVAR
 
 PRODUCT_SYSTEM <- "nafta"
 SHARED_CODE    <- "collapse"   # "collapse": one market per INDEC code.
-                               # "keep": separate markets, covariates repeated,
-                               #   which double counts the population.
+                               # "keep": separate markets, each with the
+                               #   population of the pair.
 STATION_AGG    <- "simple"     # "simple": unweighted mean over the outlets.
                                # "volume": weighted by each outlet's volume,
                                #   which ties the characteristic to quantity.
@@ -95,11 +94,13 @@ if (SHARED_CODE == "collapse" && nrow(afectados) > 0) {
                              market_ids)]
   tam <- unique(d[, .(mercado_key, market_ids, market_size)])[
     , .(market_size = sum(market_size)), by = mercado_key]
+  # Every product of a merged market carries the names of its departments
+  d[, departamento := paste(sort(unique(departamento)), collapse = " + "), by = mercado_key]
   d <- d[, .(
     prices       = sum(prices * quantity) / sum(quantity),
     quantity     = sum(quantity),
     outlets      = sum(outlets),
-    provincia = provincia[1], departamento = paste(sort(unique(departamento)), collapse = " + "),
+    provincia = provincia[1], departamento = departamento[1],
     trimestre = trimestre[1], anio = anio[1],
     codigo_departamento_indec = codigo_departamento_indec[1]
   ), by = .(mercado_key, product_ids, firm_ids, grade)]
@@ -192,7 +193,8 @@ est <- link[, lapply(.SD, agg_one, w = peso), .SDcols = vars_est,
             by = .(provincia, departamento, trimestre, product_ids)]
 
 # After collapsing, the department label of a shared code is "A + B"; match on
-# the components instead.
+# the components instead. A merged market takes the plain mean of the averages
+# of its two departments, whatever the number of outlets in each.
 if (SHARED_CODE == "collapse") {
   est <- merge(est, unique(xw[, .(provincia, departamento, codigo_departamento_indec)]),
                by = c("provincia", "departamento"), all.x = TRUE)
@@ -209,8 +211,8 @@ check_rows(d, "station variables, averaged over the product-market")
 # 4. Coverage ----
 
 # What share of the rows has each variable, overall and by period. This is what
-# says which variables can carry which years: the refinery runs start in 2010,
-# and the wage series does not reach the first years either.
+# says which variables can carry which years: wages cover the whole period, and
+# the registered jobs cover only 2014 to 2023.
 cobertura <- rbindlist(lapply(setdiff(names(d), c("market_ids", "product_ids")), function(v) {
   x <- d[[v]]
   data.table(variable = v,
