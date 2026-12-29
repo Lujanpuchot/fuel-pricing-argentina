@@ -66,4 +66,4 @@ Cambios de perímetro y de moneda — **la serie NO es homogénea**:
 3. Los implícitos en USD usan el TC nominal promedio BCRA que informa cada 20-F; en años de cepo/brecha (2012–2015, 2019–2023) es el TC oficial.
 4. El precio "realizado" del Upstream 2004–2013 incluye ventas intersegmento a precio de transferencia "que refleja el precio de mercado argentino" — es la variable pertinente para el netback doméstico, pero no es un precio arm's-length puro.
 5. FY2020: op income Downstream Ps 4.839 M vs 89 MUSD en la re-presentación USD del 20-F FY2022 (4.839/70,6≈68,5; la diferencia es por conversión con moneda funcional USD, no un error de extracción).
-6. Archivos fuente descargados y textos convertidos en `scratchpad/edgar/` (20f_AAAA.htm/.txt) por si hace falta re-verificar algún dato.
+6. Los archivos fuente no están en el repositorio: la columna `filing_url` de `20f_ypf_extract.csv` da el enlace de cada 20-F en EDGAR, por si hace falta re-verificar algún dato.

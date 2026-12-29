@@ -1,6 +1,6 @@
 # Open issues
 
-What is known to be wrong or undecided, with the evidence for each and the rule I am considering. The cleaning in `code/` is deliberately narrow: it removes what is corrupt at any date and leaves anything that needs a judgment call to the point where the estimation sample is built. This file is where those calls are parked, and each one is also an open issue in the repository.
+What is known to be wrong or undecided, with the evidence for each and the rule I am considering. The cleaning in `code/` is deliberately narrow: it removes what is corrupt at any date and leaves anything that needs a judgment call to the point where the estimation sample is built. This file is where those calls are parked. The first six decisions are also open issues in the repository.
 
 Counts are measured on the analysis panel, retail sales to the public, unless stated otherwise.
 
@@ -16,15 +16,15 @@ Candidate rule: flag an outlet when more than 90% of its outlet-months exceed a 
 
 ### Outlets with occasional volume spikes
 
-Ninety outlets report normal volumes with occasional months in the thousands of cubic metres. They look like bulk deliveries booked into the retail channel rather than a unit problem. In the two focal products, 6,591 outlet-months exceed 3,000 m³, 0.34% of records.
+Ninety outlets report normal volumes with occasional months in the thousands of cubic metres. They look like bulk deliveries booked into the retail channel rather than a unit problem. In the two focal products, 6,591 records exceed 3,000 m³, 0.34% of the records of those products.
 
-Section 3 of `10_descriptives.R` caps these at 3,000 m³ per outlet-month, which brings annual volume of gasoline and diesel to 10-17.5 million m³ against 222 million uncapped. That cap is descriptive only and drops the rescaling group along with this one.
+Section 3 of `10_descriptives.R` leaves out every outlet-product-month above 3,000 m³, which brings annual volume of the two focal products to 6.9-12.2 million m³ in 2005-2024, against more than 222 million in 2024 with those rows in. That cap is descriptive only and drops the rescaling group along with this one.
 
 Candidate rule: once the rescaling above is applied, decide the cap on physical grounds rather than on a percentile, and apply it when the cell is collapsed.
 
 ### Prices that are impossible for their year
 
-`03_clean_prices.R` removes prices of zero, at or below 0.01, and above 100,000 pesos per litre. Those cutoffs are absolute over a nominal series whose median goes from 0.99 in 2004 to 191 in 2023, so they only catch what is corrupt at any date. Measured against the median of their own year, 1,552 records exceed it more than twentyfold and 1,383 of those pass the filter, all of them between 2004 and 2009. Prices near 99,000 pesos per litre survive in 2007 and 2010, when a litre cost about 2 pesos.
+`03_clean_prices.R` removes prices of zero, positive prices of 0.1 or less, and prices above 100,000 pesos per litre. Those cutoffs are absolute over a nominal series whose median, for the pre-tax price of regular gasoline and grade 2 diesel, goes from 0.99 in 2004 to 192 in 2023, so they only catch what is corrupt at any date. In those two products, measured against the median of their own year, 1,552 records exceed it more than twentyfold and 1,383 of those pass the filter, 818 of them between 2004 and 2009 and the last in 2020. Prices near 99,000 pesos per litre survive in 2007 and 2010, when a litre cost about 2 pesos.
 
 Candidate rule: add a cutoff relative to the year, as a multiple of the median of the product in that year, and report how many records it removes per year.
 
@@ -32,7 +32,7 @@ Until the panel has it, `13_estimation.py` applies a version at the estimation s
 
 ### Duplicate records that are not duplicates
 
-After `04_deduplicate.R`, 65,155 records still share an outlet-product-channel-month key. Around three quarters are the taxed and the tax-exempt line of the same sale, which the fuel tax exemption in Patagonia makes common there; most of the rest are copies from the two source files that overlap in 2013. About a fifth are genuinely conflicting reports, almost all diesel in 2009-2011.
+After `04_deduplicate.R`, 65,155 records still share an outlet-product-channel-month key. Of these, 72.9% are in keys with a taxed and a tax-exempt line, which the fuel tax exemption in Patagonia makes common there; 16.3% are in keys where some row has the exemption flag missing, almost all from 2004 to 2009; and 10.2% are conflicting reports, almost all diesel and most of them from 2009 to 2011.
 
 Candidate rule: collapse each cell to one record, adding volumes and weighting prices by volume, and keep the exempt share as its own variable rather than as a second line.
 
@@ -48,6 +48,12 @@ Two cases in `05_business_type.R` were left as they are, both documented in the 
 
 - The "since first appearance" rule types 1,289 outlet-months at 36 outlets as liquid fuels only, although in those months they sell only compressed natural gas. The monthly rule would call them CNG only.
 - The PRVE branch never runs, because no sales channel in the panel contains that string, so the type "Combustibles Líquidos + PRVE" is never inferred even though the source reports it on 25,517 records.
+
+### Reported net-of-tax price
+
+`11_demand_sample.R` and the front-page figure take the price from `precio_sin_impuestos`, the price net of taxes as each outlet reports it. The validation checks reported in `research_proposal.md` find that price inconsistent with the pump price in 23 to 42 percent of observations.
+
+Candidate rule, from the analysis plan: carry two measures, the reported price and a reconstruction from the pump price and the statutory schedule of fuel taxes, VAT and regional exemptions, and report as a band any result that changes sign between them. The reconstruction is not built yet.
 
 ## Open questions in the geographic variables
 
@@ -79,18 +85,8 @@ From 2014 the 20-F stops reporting refining cost per barrel and gives only chang
 
 Under the rule of 2015 and 2020, 2024 would be about 1.0925 instead of 1.1154. The difference is two points in one year, and because the series is chained it carries into every quarter after it. The asymmetry may be deliberate, since 2024 is derived from an amount in dollars rather than from a published percentage, but the two treatments should be stated and one of them chosen.
 
-## Known issues in the exported tables
-
-These affect the LaTeX output, not the panel.
-
-- Table labels come out doubled: `save_tex_table()` passes `label = "tab:..."` and `kable()` adds its own prefix, so the files carry `\label{tab:tab:...}` and a `\ref{tab:...}` in the thesis will not resolve.
-- Table 33 escapes twice. Cells that already contain `\%` go through `kable(escape = TRUE)` and come out as `\textbackslash{}\%`. Table 29 avoids this by using a plain `%`.
-- Tables 10 and 11 print empty cells. `dcast` drops business types with no outlets in the last twelve months while the loop runs over every level, so the column for "Otros" shows `()` instead of `0 (0.0%)`.
-- `norm_txt()` does not merge operator names that end in punctuation. It trims before turning punctuation into spaces, so "YPF S.A." and "YPF S.A" stay separate operators. This affects the tables built on `operador_norm`.
-
 ## Smaller things
 
-- Section 6 of `08_station_variables.R` ends after printing the heading of a CNG cross-check between the locator and the address; the check itself was never written.
 - Outlets with no department are still sent to Nominatim in section 1 of `07_geocode_stations.R`. The department is what bounds the search box and what the result is checked against, so for those outlets a match can come back from anywhere in the country and still be labelled exact.
 - `03_clean_prices.R` has no flag for negative prices: every low-price flag requires the price to be positive. `diag_precio$n_negativos` reports whether any exist.
 - `02_clean_volume.R` writes `eess_all_cleaned1.rds` twice, first with the auxiliary columns and then without, so an interrupted run leaves the wider file under that name.
