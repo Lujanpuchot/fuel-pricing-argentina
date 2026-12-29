@@ -14,8 +14,9 @@
 #
 # Sections 1 to 5 diagnose, sections 6 to 9 build the flags one band at a time
 # and count them, and sections 10 to 12 settle on a rule, apply it and save. The
-# evidence behind the cutoffs is in diagnostics_data_quality.R, which is not
-# part of the pipeline.
+# evidence behind the cutoffs is what sections 1 to 9 print.
+# diagnostics_data_quality.R, which is not part of the pipeline, is a wider
+# descriptive pass on the three price variables of the panel this script reads.
 
 library(data.table)
 library(fs)
@@ -31,6 +32,11 @@ if (!fs::file_exists(FILE_BASE)) {
 
 eess_all_cleaned3_cut <- readRDS(FILE_BASE)
 setDT(eess_all_cleaned3_cut)
+
+# Columns of the panel as it arrives. copy() is needed because names() of a
+# data.table returns a reference, and the vector grows with every column that
+# := adds later.
+vars_originales <- copy(names(eess_all_cleaned3_cut))
 
 cat("Data loaded\n")
 cat("Rows:", nrow(eess_all_cleaned3_cut), "\n")
@@ -165,13 +171,6 @@ print(
 # cutoffs of section 6 have to be read against, and it also shows in which years
 # the zeros and the very large values are concentrated.
 
-# anio is rebuilt from periodo if the column is not there
-if (!"anio" %in% names(eess_all_cleaned3_cut)) {
-  if ("periodo" %in% names(eess_all_cleaned3_cut)) {
-    eess_all_cleaned3_cut[, anio := as.integer(substr(periodo, 1, 4))]
-  }
-}
-
 res_anio_precio <- eess_all_cleaned3_cut[
   , .(
     n = .N,
@@ -202,13 +201,8 @@ print(res_anio_precio)
 # into bands. Counting them apart in section 7 is what decides which ones the
 # removal rule ends up covering.
 #
-# None of the flags covers negative prices: every one of them requires the price
-# to be positive. diag_precio$n_negativos, from section 3, reports how many
-# there are.
-
-if (!"precio_sin_impuestos_num" %in% names(eess_all_cleaned3_cut)) {
-  stop("precio_sin_impuestos_num does not exist. Run the conversion block first.")
-}
+# None of the flags covers negative prices. diag_precio$n_negativos, from
+# section 3, reports how many there are.
 
 # Conservative flags: exact zeros and positive prices of 0.01 or less
 eess_all_cleaned3_cut[, flag_precio_cero :=
@@ -234,10 +228,11 @@ eess_all_cleaned3_cut[, flag_precio_bajo_sospechoso :=
 # High prices, by order of magnitude
 # 282 rows sit above 100,000 pesos per litre. The cutoff is generous for the
 # early years: prices of about 99,000 survive it in 2007 and 2010, when a
-# litre cost around 2 pesos. Measured against the median of their own year,
-# 1,552 rows exceed it more than twentyfold and 1,383 of those pass this
-# filter, all of them between 2004 and 2009. A cutoff relative to the year
-# would catch them; this one is meant only to remove corrupt values.
+# litre cost around 2 pesos. In regular gasoline and grade 2 diesel, measured
+# against the median pre-tax price of their own year, 1,552 rows exceed it more
+# than twentyfold and 1,383 of those pass this filter, 818 of them between 2004
+# and 2009 and the last in 2020. A cutoff relative to the year would catch them;
+# this one is meant only to remove corrupt values.
 eess_all_cleaned3_cut[, flag_precio_alto_100k :=
                         !is.na(precio_sin_impuestos_num) &
                         precio_sin_impuestos_num > 100000]
@@ -420,10 +415,6 @@ res_flags_final <- eess_all_cleaned3_cut[, .(
 cat("\nFinal removal summary (v2):\n")
 print(res_flags_final)
 
-# The auxiliary columns were appended at the end, so the first 29 columns are
-# the original ones.
-vars_originales <- names(eess_all_cleaned3_cut)[1:29]
-
 cat("\nOriginal variables kept:\n")
 print(vars_originales)
 
@@ -463,29 +454,10 @@ eess_all_cleaned3_cut_preciofiltrado[, precio_sin_impuestos_num_check := NULL]
 
 # 12. Save ----
 
-# The filtered panel is written, read back and checked for row and column
-# counts, then written a second time under its cleaned4 name. Both saves go to
-# the same path and carry the same contents.
-
-DIR_DATASETS <- DIR_INTERIM
+# The filtered panel is saved under its cleaned4 name
 FILE_OUT <- fs::path(DIR_DATASETS, "eess_all_cleaned4_cut.rds")
 
 saveRDS(eess_all_cleaned3_cut_preciofiltrado, FILE_OUT)
 
 cat("Data saved to:\n")
 cat(FILE_OUT, "\n")
-
-# Read the file back and check its dimensions
-tmp_check <- readRDS(FILE_OUT)
-setDT(tmp_check)
-
-cat("\nCheck of the saved file:\n")
-cat("Rows:", nrow(tmp_check), "\n")
-cat("Columns:", ncol(tmp_check), "\n")
-
-rm(tmp_check)
-gc()
-
-# Same panel under its cleaned4 name, written again to the same file
-eess_all_cleaned4_cut <- copy(eess_all_cleaned3_cut_preciofiltrado)
-saveRDS(eess_all_cleaned4_cut, FILE_OUT)

@@ -1,11 +1,15 @@
 # figure_readme.R
-# The figures on the front page of the repository, in English. The figures of the
-# thesis stay in Spanish; these are drawn apart so that the front page can be read
-# by someone who does not read it.
+# The figure on the front page of the repository and a second one kept in
+# docs/figures, in English. The figures of the thesis stay in Spanish; these are
+# drawn apart so that the front page can be read by someone who does not read it.
 #
-# Figure 1 repeats the estimate of figure R3 of 10_descriptives.R, grouped by
-# government rather than by pricing regime, with the monthly series left visible
-# behind it. Figure 2 repeats figure K1 of section 5.
+# Figure 1 shows the price gap between YPF and the large private brands in the
+# six blocks of the analysis plan. The gap of each locality, month and product is
+# averaged over the months of a block within the locality, and the mean of each
+# block is taken across localities, which are keyed with their province. The
+# monthly median across localities is drawn behind the block means. Figure R3 of
+# 10_descriptives.R averages the same gaps over its four regimes. Figure 2
+# repeats figure K1 of section 5 of 10_descriptives.R.
 #
 # Input:  eess_all_cleaned7_alternative_sinceappearance.rds
 #         serie_super_vs_costos.csv (written by section 5 of 10_descriptives.R)
@@ -119,7 +123,7 @@ g1 <- ggplot() +
   scale_color_manual(values = c("Administered" = "#1F3864", "Left to the firms" = "#C55A11")) +
   scale_fill_manual(values  = c("Administered" = "#1F3864", "Left to the firms" = "#C55A11")) +
   coord_cartesian(ylim = c(-0.115, 0.052)) +
-  labs(title = "YPF sells below the private brands whenever the government sets pump prices",
+  labs(title = "Price gap between YPF and the private brands, by pricing regime",
        subtitle = paste0("Price of YPF against the large private brands, compared within the same ",
                          "locality and month. Negative means YPF is cheaper.\nThick line: the mean ",
                          "of each period. Faint line: the median across localities, by month. ",

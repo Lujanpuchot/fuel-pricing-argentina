@@ -11,12 +11,17 @@
 # month. Every cutoff below is in those units.
 #
 # Sections 1 to 6 do not change a single value: they describe the raw variable
-# and build outlier flags at three levels of aggregation, pooled, by product,
-# and by product and business type, to find out where the implausible volumes
-# sit. The two rules that are actually applied come next, one for GNC in
-# section 7 and one for liquid fuels in section 8, and sections 9 to 11 write
-# the files. The evidence behind the cutoffs is in diagnostics_data_quality.R,
-# which is not part of the pipeline.
+# and build outlier flags at two levels of aggregation, by product and by
+# product x business type, to find out where the implausible volumes sit. The
+# two rules on large volumes come next, one for GNC in section 7 and one for
+# liquid fuels in section 8, and section 9 saves the panel with the volumes
+# they flag set to NA. Section 10 tabulates the very small volumes and recodes
+# those of 1e-5 cubic metres or less to zero. Section 11 drops the rows with
+# missing volume, applies the third rule, a cut at 1e-3 cubic metres, and
+# writes the other three files. The evidence behind the cutoffs is what the
+# script prints, in sections 3 to 8 for the large volumes and in section 10 for
+# the small ones. diagnostics_data_quality.R, which is not part of the
+# pipeline, is a wider descriptive pass on volume as this script leaves it.
 
 library(data.table)
 library(fs)
@@ -28,6 +33,9 @@ DIR_DATASETS <- DIR_INTERIM
 # Panel saved by 01_build_panel.R
 eess_all <- readRDS(fs::path(DIR_DATASETS, "eess_all_rawbind_2.rds"))
 setDT(eess_all)
+
+# Stop if the panel lacks the year, the business type or the product
+stopifnot(all(c("anio", "tipo_negocio", "producto") %in% names(eess_all)))
 
 # 1. Raw volumen: diagnostics ----
 
@@ -114,7 +122,7 @@ print(quantile(
   na.rm = TRUE
 ))
 
-# Zeros are worth watching: none of the rules in this script touches them, and
+# Zeros are worth watching: the rules of sections 7 and 8 do not touch them, and
 # they only leave the panel with the cut in section 11.
 cat("\nBasic counts:\n")
 cat("Volume = 0: ", eess_all[volumen_num == 0, .N], "\n")
@@ -243,40 +251,46 @@ print(volumen_diag_prod_canal[1:30])
 # Do all rows with product "N/D" have zero volume? "N/D" is a row with no
 # product recorded, and every cutoff from section 4 on leaves it out, so what it
 # holds has to be checked here or not at all.
-eess_all[
-  producto == "N/D",
-  .(
-    n = .N,
-    n_cero = sum(volumen_num == 0, na.rm = TRUE),
-    n_no_cero = sum(volumen_num != 0, na.rm = TRUE),
-    min_vol = min(volumen_num, na.rm = TRUE),
-    max_vol = max(volumen_num, na.rm = TRUE)
-  )
-]
+print(
+  eess_all[
+    producto == "N/D",
+    .(
+      n = .N,
+      n_cero = sum(volumen_num == 0, na.rm = TRUE),
+      n_no_cero = sum(volumen_num != 0, na.rm = TRUE),
+      min_vol = min(volumen_num, na.rm = TRUE),
+      max_vol = max(volumen_num, na.rm = TRUE)
+    )
+  ]
+)
 
 # And the other way round: which products do the zeros belong to?
-eess_all[
-  volumen_num == 0,
-  .N,
-  by = producto
-][order(-N)]
+print(
+  eess_all[
+    volumen_num == 0,
+    .N,
+    by = producto
+  ][order(-N)]
+)
 
 # GNC (compressed natural gas) on its own, out to the 99.9th percentile. It is
 # singled out because it ends up with a cleaning rule of its own in section 7,
 # separate from the one the liquid fuels get.
-eess_all[
-  producto == "GNC",
-  .(
-    n = .N,
-    p1 = quantile(volumen_num, 0.01, na.rm = TRUE),
-    p5 = quantile(volumen_num, 0.05, na.rm = TRUE),
-    p50 = median(volumen_num, na.rm = TRUE),
-    p95 = quantile(volumen_num, 0.95, na.rm = TRUE),
-    p99 = quantile(volumen_num, 0.99, na.rm = TRUE),
-    p999 = quantile(volumen_num, 0.999, na.rm = TRUE),
-    max_vol = max(volumen_num, na.rm = TRUE)
-  )
-]
+print(
+  eess_all[
+    producto == "GNC",
+    .(
+      n = .N,
+      p1 = quantile(volumen_num, 0.01, na.rm = TRUE),
+      p5 = quantile(volumen_num, 0.05, na.rm = TRUE),
+      p50 = median(volumen_num, na.rm = TRUE),
+      p95 = quantile(volumen_num, 0.95, na.rm = TRUE),
+      p99 = quantile(volumen_num, 0.99, na.rm = TRUE),
+      p999 = quantile(volumen_num, 0.999, na.rm = TRUE),
+      max_vol = max(volumen_num, na.rm = TRUE)
+    )
+  ]
+)
 
 # 4. Outliers by product ----
 
@@ -307,9 +321,9 @@ eess_all <- vol_cutoffs_prod[eess_all, on = "producto"]
 eess_all[, flag_outlier_p999 := !is.na(volumen_num) & volumen_num > p999]
 eess_all[, flag_outlier_p9999 := !is.na(volumen_num) & volumen_num > p9999]
 
-# The two flags above and this one are diagnostic: they are printed and never
-# applied. The ratio is deliberately loose, 1,000 times the group median, so
-# that the printouts show candidates rather than only the worst cases. The
+# The two flags above and this one are diagnostic: they stay in the auxiliary
+# file and are never applied. The ratio is deliberately loose, 1,000 times the
+# group median, so that it marks candidates and not only the worst cases. The
 # rule that does remove volume, in section 8, asks for 5,000.
 eess_all[, flag_outlier_ratio := !is.na(volumen_num) & !is.na(mediana) & mediana > 0 &
            volumen_num > 1000 * mediana]
@@ -329,17 +343,6 @@ outliers_por_estacion <- eess_all[
 
 print(outliers_por_estacion[1:30])
 
-# Full history of two suspicious stations. Reading the whole series tells apart
-# a station that reports one absurd month from one whose level is wrong
-# throughout.
-eess_all[
-  nro_inscripcion %in% c(8651, 4153)
-][order(nro_inscripcion, producto, periodo_dt),
-  .(periodo_dt, nro_inscripcion, producto, canal_de_comercializacion,
-    volumen, volumen_num, p999, p9999, mediana,
-    flag_outlier_p999, flag_outlier_p9999, flag_outlier_ratio, source_file)
-]
-
 # Stricter flag for clearly absurd values: more than 10 times the product's
 # 99.99th percentile, plus an absolute cap of 1e9 for GNC. The first rule is
 # relative to the product's own distribution; the second is an absolute one,
@@ -351,7 +354,9 @@ eess_all[, flag_absurdo_gnc := producto == "GNC" & !is.na(volumen_num) & volumen
 
 eess_all[, flag_absurdo_volumen := flag_absurdo_prod | flag_absurdo_gnc]
 
-eess_all[, .N, by = .(producto, flag_absurdo_volumen)][order(producto, -flag_absurdo_volumen)]
+print(
+  eess_all[, .N, by = .(producto, flag_absurdo_volumen)][order(producto, -flag_absurdo_volumen)]
+)
 
 # Rows flagged as absurd
 absurdos <- eess_all[
@@ -374,42 +379,9 @@ print(absurdos[1:100])
 # p999_prod, p9999_prod) and joined onto the panel a second time, so both sets
 # of columns end up in it.
 
-library(data.table)
-
-stopifnot("producto" %in% names(eess_all))
-stopifnot("volumen_num" %in% names(eess_all))
-
-# anio (year) is derived from whichever period variable the panel carries, so
-# the section also runs on a panel that arrives without it
-if (!"anio" %in% names(eess_all)) {
-  if ("periodo_dt" %in% names(eess_all)) {
-    eess_all[, anio := as.integer(format(periodo_dt, "%Y"))]
-  } else if ("periodo" %in% names(eess_all)) {
-    eess_all[, anio := as.integer(substr(periodo, 1, 4))]
-  } else {
-    stop("Neither 'anio' nor a period variable to derive it from was found.")
-  }
-}
-
-# Business-type column: tipo_negocio if present, otherwise the first column name
-# that matches the pattern
-cand_tipo_negocio <- grep("tipo.*negocio|negocio.*tipo|tipo_negocio", names(eess_all), value = TRUE)
-
-cat("Candidate variables for tipo_negocio:\n")
-print(cand_tipo_negocio)
-
-if ("tipo_negocio" %in% names(eess_all)) {
-  tipo_negocio_var <- "tipo_negocio"
-} else if (length(cand_tipo_negocio) >= 1) {
-  tipo_negocio_var <- cand_tipo_negocio[1]
-} else {
-  stop("No business-type variable found. See 'cand_tipo_negocio'.")
-}
-
-cat("Business-type variable used:", tipo_negocio_var, "\n")
-
-# Character version, with missing and blank values as their own category
-eess_all[, tipo_negocio_std := as.character(get(tipo_negocio_var))]
+# Character version of tipo_negocio, with missing and blank values as their own
+# category
+eess_all[, tipo_negocio_std := as.character(tipo_negocio)]
 eess_all[is.na(tipo_negocio_std) | trimws(tipo_negocio_std) == "", tipo_negocio_std := "MISSING"]
 
 cat("\nMost frequent values of tipo_negocio:\n")
@@ -560,7 +532,10 @@ res_gnc_anio_tipo <- eess_all[
 cat("\nGNC by year x tipo_negocio\n")
 print(res_gnc_anio_tipo)
 
-# The two suspicious stations again, now with business type and the new flags
+# Rows of two suspicious stations, with business type and the new flags. A
+# whole series tells apart a station that reports one absurd month from one
+# whose level is wrong throughout. Only the first 200 rows are printed, all of
+# them GNC at station 4153.
 estaciones_sospechosas <- c(8651, 4153)
 
 detalle_sospechosas <- eess_all[
@@ -670,15 +645,17 @@ eess_all[, volumen_num_limpio := volumen_num]
 eess_all[flag_absurdo_pt == TRUE, volumen_num_limpio := NA_real_]
 
 # Values removed, by product
-eess_all[
-  , .(
-    n_total = .N,
-    n_na_original = sum(is.na(volumen_num)),
-    n_na_limpio = sum(is.na(volumen_num_limpio)),
-    n_eliminados = sum(is.na(volumen_num_limpio) & !is.na(volumen_num))
-  ),
-  by = producto
-][order(-n_eliminados)]
+print(
+  eess_all[
+    , .(
+      n_total = .N,
+      n_na_original = sum(is.na(volumen_num)),
+      n_na_limpio = sum(is.na(volumen_num_limpio)),
+      n_eliminados = sum(is.na(volumen_num_limpio) & !is.na(volumen_num))
+    ),
+    by = producto
+  ][order(-n_eliminados)]
+)
 
 # 7. GNC: implausibly large volumes ----
 
@@ -697,15 +674,17 @@ eess_all[flag_gnc_absurda == TRUE, volumen_num_limpio_A := NA_real_]
 # How many values each option costs, by product. n_eliminados_A counts only the
 # volumes that were present and become NA, not the ones that were missing to
 # begin with.
-eess_all[
-  , .(
-    n_total = .N,
-    n_na_original = sum(is.na(volumen_num)),
-    n_na_limpio_A = sum(is.na(volumen_num_limpio_A)),
-    n_eliminados_A = sum(is.na(volumen_num_limpio_A) & !is.na(volumen_num))
-  ),
-  by = producto
-][order(-n_eliminados_A)]
+print(
+  eess_all[
+    , .(
+      n_total = .N,
+      n_na_original = sum(is.na(volumen_num)),
+      n_na_limpio_A = sum(is.na(volumen_num_limpio_A)),
+      n_eliminados_A = sum(is.na(volumen_num_limpio_A) & !is.na(volumen_num))
+    ),
+    by = producto
+  ][order(-n_eliminados_A)]
+)
 
 # Rows that option A would remove, and how many per station
 gnc_absurdas_rows <- eess_all[
@@ -733,25 +712,23 @@ gnc_absurdas_estacion <- eess_all[
 
 print(gnc_absurdas_estacion)
 
-# Option A2: only truly huge GNC values. The second condition is a subset of the
-# first, so the rule amounts to GNC volumes of 1e9 cubic metres or more.
-eess_all[, flag_gnc_monstruosa := producto == "GNC" & (
-  volumen_num >= 1e9 |
-    (flag_absurdo_pt == TRUE & volumen_num >= 1e10)
-)]
+# Option A2: only truly huge GNC values, those of 1e9 cubic metres or more
+eess_all[, flag_gnc_monstruosa := producto == "GNC" & volumen_num >= 1e9]
 
 eess_all[, volumen_num_limpio_A2 := volumen_num]
 eess_all[flag_gnc_monstruosa == TRUE, volumen_num_limpio_A2 := NA_real_]
 
-eess_all[
-  , .(
-    n_total = .N,
-    n_na_original = sum(is.na(volumen_num)),
-    n_na_limpio_A2 = sum(is.na(volumen_num_limpio_A2)),
-    n_eliminados_A2 = sum(is.na(volumen_num_limpio_A2) & !is.na(volumen_num))
-  ),
-  by = producto
-][order(-n_eliminados_A2)]
+print(
+  eess_all[
+    , .(
+      n_total = .N,
+      n_na_original = sum(is.na(volumen_num)),
+      n_na_limpio_A2 = sum(is.na(volumen_num_limpio_A2)),
+      n_eliminados_A2 = sum(is.na(volumen_num_limpio_A2) & !is.na(volumen_num))
+    ),
+    by = producto
+  ][order(-n_eliminados_A2)]
+)
 
 # The stations and rows option A2 would remove, to be read against the option A
 # lists printed above. The gap between the two is what the choice of rule costs
@@ -783,10 +760,7 @@ print(gnc_monstruosa_rows[1:200])
 
 # Option A2 is the one kept: volumen_num_limpio is rebuilt with it, discarding
 # the wider version of the flag built at the end of section 6
-eess_all[, flag_gnc_monstruosa := producto == "GNC" & (
-  volumen_num >= 1e9 |
-    (flag_absurdo_pt == TRUE & volumen_num >= 1e10)
-)]
+eess_all[, flag_gnc_monstruosa := producto == "GNC" & volumen_num >= 1e9]
 
 eess_all[, volumen_num_limpio := volumen_num]
 eess_all[flag_gnc_monstruosa == TRUE, volumen_num_limpio := NA_real_]
@@ -858,8 +832,8 @@ res_liquidos_anio <- eess_all[
 
 print(res_liquidos_anio)
 
-# Ranking by station. The ten at the top are followed month by month further
-# down, which is what the narrower rule is written against.
+# Ranking by station. The flagged rows of the ten at the top are gathered
+# further down, which is what the narrower rule is written against.
 liq_sospechosas_estacion <- eess_all[
   producto %in% liquidos & flag_absurdo_pt == TRUE,
   .(
@@ -960,10 +934,11 @@ eess_all[, flag_no_mayorista := !grepl(
 # diesel and gasoline, 1e5 for kerosene, biodiesel and GLPA. Nothing below the
 # floor is ever flagged, however far it sits from its group's percentile or
 # median, which is what keeps the ratio rules off ordinary large outlets.
-# The floor does the work. An outlet-month of 1e6 cubic metres is a thousand
-# times the largest plausible retail month, so nothing legitimate reaches it;
-# a busy station sells tens to a few hundred cubic metres. Kerosene, biodiesel
-# and GLPA sell in much smaller volumes, hence the lower floor.
+# The floor does the work. An outlet-month of 1e6 cubic metres is far above the
+# roughly 3,000 m3 a retail outlet can sell in a month (the cap used in
+# 10_descriptives.R), so nothing legitimate reaches it; a busy station sells
+# tens to a few hundred cubic metres. Kerosene, biodiesel and GLPA sell in much
+# smaller volumes, hence the lower floor.
 eess_all[, piso_abs_liq := fifelse(
   producto %in% liq_gas_nafta, 1e6,
   fifelse(producto %in% liq_otros, 1e5, NA_real_)
@@ -973,11 +948,14 @@ eess_all[, piso_abs_liq := fifelse(
 # a non-wholesale business, exceeds the floor, and is either more than 10 times
 # the group's 99.99th percentile or more than 5,000 times its median.
 #
-# The rule is narrow on purpose and a tail survives it: a handful of outlets
-# still report up to hundreds of thousands of cubic metres a month, which look
-# like depot deliveries booked into the retail channel. Section 3 of
-# 10_descriptives.R caps those at 3,000 m3 per outlet-month for the quantity
-# figures; the rule for the model sample is still open.
+# The rule is narrow on purpose and a tail survives it. The tail has two
+# causes, described in the README. Some outlets report volumes about a thousand
+# times too large in nearly every month they appear, which look like litres
+# reported where the form asks for cubic metres. Other outlets report normal
+# volumes with occasional spikes, which look like bulk deliveries booked into
+# the retail channel. Section 3 of 10_descriptives.R leaves out the
+# outlet-product-months above 3,000 m3 for the quantity figures; the rule for
+# the model sample is still open.
 eess_all[, flag_liquido_monstruoso :=
            producto %in% liquidos &
            flag_minorista_publico == TRUE &
@@ -1022,16 +1000,18 @@ eess_all[, volumen_num_limpio_final := volumen_num_limpio]
 eess_all[flag_liquido_monstruoso == TRUE, volumen_num_limpio_final := NA_real_]
 
 # Missing values by product at each stage
-eess_all[
-  , .(
-    n_total = .N,
-    n_na_original = sum(is.na(volumen_num)),
-    n_na_post_gnc = sum(is.na(volumen_num_limpio)),
-    n_na_final = sum(is.na(volumen_num_limpio_final)),
-    n_extra_liquidos = sum(is.na(volumen_num_limpio_final) & !is.na(volumen_num_limpio))
-  ),
-  by = producto
-][order(-n_extra_liquidos)]
+print(
+  eess_all[
+    , .(
+      n_total = .N,
+      n_na_original = sum(is.na(volumen_num)),
+      n_na_post_gnc = sum(is.na(volumen_num_limpio)),
+      n_na_final = sum(is.na(volumen_num_limpio_final)),
+      n_extra_liquidos = sum(is.na(volumen_num_limpio_final) & !is.na(volumen_num_limpio))
+    ),
+    by = producto
+  ][order(-n_extra_liquidos)]
+)
 
 # 9. Save cleaned1 ----
 
@@ -1056,13 +1036,6 @@ message("Saved to: ", fs::path(DIR_DATASETS, "eess_all_cleaned1.rds"))
 
 eess_all_cleaned1 <- readRDS(fs::path(DIR_DATASETS, "eess_all_cleaned1.rds"))
 
-# The rest of the script only uses files on disk, so it can be resumed from here
-# (after sourcing the config)
-library(data.table)
-library(fs)
-
-DIR_DATASETS <- DIR_INTERIM
-
 # The file just written still carries the auxiliary columns. That version is
 # stored as eess_all_working_with_aux.rds, and eess_all_cleaned1.rds is
 # rewritten with the original columns only.
@@ -1075,9 +1048,10 @@ base_original_ref <- readRDS(fs::path(DIR_DATASETS, "eess_all_rawbind_2.rds"))
 vars_originales <- names(base_original_ref)
 
 # Final flag: implausibly large GNC or liquid-fuel volume (NA counts as FALSE).
-# This is the only volume rule that leaves the script. The intermediate flags of
-# sections 4 to 6 travel with the auxiliary file, but nothing is removed on
-# their own account.
+# This is the only flag that sets a volume to NA in the saved panel. The
+# intermediate flags of sections 4 to 6 travel with the auxiliary file, but
+# nothing is removed on their own account. The other rule the script applies is
+# the cut at 1e-3 in section 11, which drops rows.
 eess_all_aux_from_old_cleaned1[, flag_extremo_volumen_final :=
   fifelse(is.na(flag_gnc_monstruosa), FALSE, flag_gnc_monstruosa) |
   fifelse(is.na(flag_liquido_monstruoso), FALSE, flag_liquido_monstruoso)
@@ -1110,8 +1084,6 @@ message("Done. Saved:")
 message(" - ", fs::path(DIR_DATASETS, "eess_all_working_with_aux.rds"))
 message(" - ", fs::path(DIR_DATASETS, "eess_all_cleaned1.rds"))
 
-colnames(eess_all_cleaned1)
-
 # 10. Very small volumes ----
 
 # The other end of the distribution: positive volumes far below anything a
@@ -1124,74 +1096,58 @@ colnames(eess_all_cleaned1)
 vol_chr <- trimws(as.character(eess_all_cleaned1$volumen))
 eess_all_cleaned1[, volumen_num := suppressWarnings(as.numeric(vol_chr))]
 
-# Positive values that are almost zero: count, examples and count by product
-eess_all_cleaned1[
-  !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1e-5,
-  .N
-]
+# Positive values that are almost zero: count and count by product
+print(
+  eess_all_cleaned1[
+    !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1e-5,
+    .N
+  ]
+)
 
-eess_all_cleaned1[
-  !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1e-5,
-  .(periodo, nro_inscripcion, producto, canal_de_comercializacion, volumen, volumen_num)
-][1:50]
-
-eess_all_cleaned1[
-  !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1e-5,
-  .N,
-  by = producto
-][order(-N)]
+print(
+  eess_all_cleaned1[
+    !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1e-5,
+    .N,
+    by = producto
+  ][order(-N)]
+)
 
 # Distribution of the values in (0, 1] by order of magnitude, overall and by
 # product. The bands run by powers of ten because that is the scale on which
 # these values differ: a row of 1e-7 and a row of 0.5 cubic metres are not the
 # same kind of problem, and only the first is recoded at the end of the section.
-eess_all_cleaned1[
-  !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1,
-  .N,
-  by = .(
-    banda = fifelse(volumen_num <= 1e-5, "(0,1e-5]",
-            fifelse(volumen_num <= 1e-4, "(1e-5,1e-4]",
-            fifelse(volumen_num <= 1e-3, "(1e-4,1e-3]",
-            fifelse(volumen_num <= 1e-2, "(1e-3,1e-2]",
-            fifelse(volumen_num <= 1e-1, "(1e-2,1e-1]",
-                    "(1e-1,1]")))))
-  )
-][order(banda)]
+print(
+  eess_all_cleaned1[
+    !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1,
+    .N,
+    by = .(
+      banda = fifelse(volumen_num <= 1e-5, "(0,1e-5]",
+              fifelse(volumen_num <= 1e-4, "(1e-5,1e-4]",
+              fifelse(volumen_num <= 1e-3, "(1e-4,1e-3]",
+              fifelse(volumen_num <= 1e-2, "(1e-3,1e-2]",
+              fifelse(volumen_num <= 1e-1, "(1e-2,1e-1]",
+                      "(1e-1,1]")))))
+    )
+  ][order(banda)]
+)
 
-eess_all_cleaned1[
-  !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1,
-  .N,
-  by = .(
-    producto,
-    banda = fifelse(volumen_num <= 1e-5, "(0,1e-5]",
-            fifelse(volumen_num <= 1e-4, "(1e-5,1e-4]",
-            fifelse(volumen_num <= 1e-3, "(1e-4,1e-3]",
-            fifelse(volumen_num <= 1e-2, "(1e-3,1e-2]",
-            fifelse(volumen_num <= 1e-1, "(1e-2,1e-1]",
-                    "(1e-1,1]")))))
-  )
-][order(producto, banda)]
-
-eess_all_cleaned1[
-  !is.na(volumen_num) & volumen_num > 1e-5 & volumen_num <= 1e-1,
-  .(periodo, nro_inscripcion, producto, canal_de_comercializacion, volumen, volumen_num)
-][1:100]
+print(
+  eess_all_cleaned1[
+    !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1,
+    .N,
+    by = .(
+      producto,
+      banda = fifelse(volumen_num <= 1e-5, "(0,1e-5]",
+              fifelse(volumen_num <= 1e-4, "(1e-5,1e-4]",
+              fifelse(volumen_num <= 1e-3, "(1e-4,1e-3]",
+              fifelse(volumen_num <= 1e-2, "(1e-3,1e-2]",
+              fifelse(volumen_num <= 1e-1, "(1e-2,1e-1]",
+                      "(1e-1,1]")))))
+    )
+  ][order(producto, banda)]
+)
 
 # In which years do the small values occur?
-library(data.table)
-
-setDT(eess_all_cleaned1)
-
-# Rebuild volumen_num and anio if they are missing
-if (!"volumen_num" %in% names(eess_all_cleaned1)) {
-  vol_chr <- trimws(as.character(eess_all_cleaned1$volumen))
-  eess_all_cleaned1[, volumen_num := suppressWarnings(as.numeric(vol_chr))]
-}
-
-if (!"anio" %in% names(eess_all_cleaned1)) {
-  eess_all_cleaned1[, anio := as.integer(substr(periodo, 1, 4))]
-}
-
 small_by_year <- eess_all_cleaned1[
   !is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1,
   .N,
@@ -1265,13 +1221,15 @@ eess_all_cleaned1[
   volumen_num_final := 0
 ]
 
-eess_all_cleaned1[
-  , .(
-    n_tiny_original = sum(!is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1e-5),
-    n_tiny_final = sum(!is.na(volumen_num_final) & volumen_num_final > 0 & volumen_num_final <= 1e-5),
-    n_ceros_final = sum(volumen_num_final == 0, na.rm = TRUE)
-  )
-]
+print(
+  eess_all_cleaned1[
+    , .(
+      n_tiny_original = sum(!is.na(volumen_num) & volumen_num > 0 & volumen_num <= 1e-5),
+      n_tiny_final = sum(!is.na(volumen_num_final) & volumen_num_final > 0 & volumen_num_final <= 1e-5),
+      n_ceros_final = sum(volumen_num_final == 0, na.rm = TRUE)
+    )
+  ]
+)
 
 # 11. Save cleaned2, cleaned2_cut and cleaned3_cut ----
 
@@ -1285,10 +1243,6 @@ eess_all_cleaned1[
 # in cubic metres, and strictly positive. The panel therefore holds no zeros, so
 # from here on a month with no row and a month with no sales cannot be told
 # apart.
-
-if (!exists("DIR_DATASETS"))
-  DIR_DATASETS <- DIR_INTERIM
-setDT(eess_all_cleaned1)
 
 saveRDS(eess_all_cleaned1,
         fs::path(DIR_DATASETS, "eess_all_cleaned2.rds"), compress = "gzip")

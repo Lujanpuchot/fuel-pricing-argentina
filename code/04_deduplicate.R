@@ -1,13 +1,16 @@
 # 04_deduplicate.R
 # Studies records that share the same key (period, registration number, product
 # and sales channel), across source files and within a file, and removes the
-# copies whose values are identical.
+# copies when every row of the key, or every row of the key within one file,
+# carries the same values. Otherwise every row is kept, exact copies of a line
+# included. docs/open_issues.md describes the records that still share a key.
 #
 # Input:  eess_all_cleaned4_cut.rds
 # Output: eess_all_cleaned5_cut.rds
 #
 # Part 1 only counts and prints. Part 2 does the same work again and deletes,
-# reading the panel from disk itself, so it can be run on its own.
+# reading the panel from disk itself, so it can be run without part 1 once
+# code/00_config.R has been sourced.
 
 library(data.table)
 library(fs)
@@ -242,9 +245,10 @@ print(resumen_dup_v3)
 #
 # Deletion runs in two steps, copies between files first and copies within a
 # file second, with the within-file comparison recomputed on what the first step
-# leaves. What survives is every pair of rows that disagrees somewhere: the
-# taxed and the tax-exempt line of one sale differ in excentos, so they are
-# never treated as copies, and neither are the genuinely conflicting reports.
+# leaves. A key that is not safe keeps every row: the taxed and the tax-exempt
+# line of one sale differ in excentos, so they are never treated as copies, and
+# neither are the genuinely conflicting reports. Exact copies of a line inside
+# such a key stay as well.
 library(data.table)
 library(fs)
 
@@ -594,6 +598,9 @@ if (nrow(key_source_dup_final) > 0) {
 }
 
 cat("Final check - safe duplicates within the same file left:", n_within_safe_left, "\n")
+
+# Stop before saving if either count is above zero
+stopifnot(n_overlap_safe_left == 0, n_within_safe_left == 0)
 
 # 2.7 Save ----
 

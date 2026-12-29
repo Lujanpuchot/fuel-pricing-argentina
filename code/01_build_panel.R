@@ -85,7 +85,7 @@ print(schema_summary[order(file)])
 vars_by_file <- lapply(lst, names)
 
 # Example: columns of the 2013-2018 file
-vars_by_file[["public_vi_access_eess_2013_2018.rds"]]
+print(vars_by_file[["public_vi_access_eess_2013_2018.rds"]])
 
 # Column inventory saved to Excel ----
 
@@ -146,11 +146,11 @@ out_bind <- fs::path(DIR_DATASETS, "eess_all_rawbind.rds")
 saveRDS(eess_all, out_bind, compress = "gzip")
 cat("Saved to:", out_bind, "\n")
 
-colnames(eess_all)
+print(colnames(eess_all))
 
 # Date variable ----
 
-unique(eess_all$Período)
+print(unique(eess_all$Período))
 
 # Describes how Período is stored in one file: class, blanks, separators found
 # and the share of values that match each date pattern.

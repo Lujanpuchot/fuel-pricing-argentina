@@ -11,6 +11,12 @@
 # Parts 1 to 4 query public services one address at a time. Nominatim allows
 # one request per second, so a full run takes hours. Set FUEL_CONTACT_EMAIL so
 # that the requests identify you, as its usage policy asks.
+#
+# A request that fails is treated like an address with no match. Sections 1, 3
+# and 4 save that result and do not send the request again. To retry it, delete
+# its row from geocodificacion_estaciones.csv, centroides_localidad.csv or
+# fix_cola_cache.csv. For the department centroids, delete the whole file
+# centroides_departamento.csv.
 
 suppressPackageStartupMessages({
   library(data.table)
@@ -23,7 +29,23 @@ source("code/00_config.R")
 DIR_INT <- DIR_INTERIM
 DIR     <- DIR_INTERIM
 
+# The default CONTACT_EMAIL in 00_config.R is a placeholder
+if (CONTACT_EMAIL == "name@example.org") {
+  warning("FUEL_CONTACT_EMAIL is not set. The Nominatim requests carry a ",
+          "placeholder address in the User-Agent.", immediate. = TRUE)
+}
 UA <- sprintf("fuel-retail-geocoder/1.0 (academic research; %s)", CONTACT_EMAIL)
+
+# Checks on the consolidated table, run before each write of
+# geocodificacion_final.csv: one row per station, a known precision level and
+# coordinates inside the box that section 6 uses for the country
+check_final <- function(g) {
+  stopifnot(
+    !anyDuplicated(g$nro_inscripcion),
+    g$precision %in% c("exacta", "localidad", "departamento", "sin_dato"),
+    g[!is.na(lat), all(lat >= -56 & lat <= -21 & lon >= -74 & lon <= -53)]
+  )
+}
 
 # 1. Street address: georef and Nominatim ----
 
@@ -45,8 +67,7 @@ UA <- sprintf("fuel-retail-geocoder/1.0 (academic research; %s)", CONTACT_EMAIL)
 # counting verified matches only. Whatever is left stays approximate.
 #
 # The run can be resumed: if the output file exists, the stations already in it
-# are skipped. Nominatim allows 1 request per second, so a full run takes about
-# 2.5 hours.
+# are skipped. A full run takes about 2.5 hours.
 
 options(timeout = 60)
 
@@ -84,7 +105,8 @@ limpia_dir <- function(x){
 # Department check. For the city of Buenos Aires georef returns "Comuna N" while
 # the crosswalk has "CABA".
 dep_match <- function(dep_ours, dep_geo){
-  a <- norm(dep_ours); b <- norm(dep_geo)
+  a <- norm(dep_ours)
+  b <- norm(dep_geo)
   # No match if either name is missing
   if (length(a) != 1L || length(b) != 1L || is.na(a) || is.na(b)) return(FALSE)
   if (a == "CABA" || grepl("CAPITAL FEDERAL", a))
@@ -97,19 +119,28 @@ km_ent <- function(lat1, lon1, lat2, lon2)
   111 * sqrt((lat1-lat2)^2 + ((lon1-lon2) * cos(lat1*pi/180))^2)
 
 # 1.1 Unique stations ----
-# One address per station: the first one that appears in the panel
-b <- readRDS(FILE_IN); setDT(b)
+# One address per station: the address in its first row of sales to the public.
+# 06_markets.R leaves the panel sorted by province and locality. A station whose
+# first such row has no address is left out, and the count is printed.
+b <- readRDS(FILE_IN)
+setDT(b)
 est <- unique(b[canal_de_comercializacion == "Al público",
                 .(nro_inscripcion, direccion, localidad, provincia, departamento)],
               by = "nro_inscripcion")
+cat("Stations that sell to the public:", nrow(est), "| first row without an address:",
+    est[is.na(direccion) | trimws(direccion) == "", .N], "\n")
 est <- est[!is.na(direccion) & trimws(direccion) != ""]
-rm(b); invisible(gc())
+rm(b)
+invisible(gc())
+# Highway flag from the text of the address. RUTA, RN, RP, AUTOPISTA, AUTOVIA or
+# KM must be a separate word: "RN 9 KM 12" is flagged and "RN9 KM12" is not.
 est[, ruta := grepl("\\bRUTA\\b|\\bRN\\b|\\bRP\\b|\\bAUTOPISTA\\b|\\bAUTOVIA\\b|\\bKM\\b", norm(direccion))]
 cat("Stations to geocode:", nrow(est), "| on highways:", sum(est$ruta), "\n")
 
 # 1.2 Province ids ----
 pv <- GJ("https://apis.datos.gob.ar/georef/api/provincias?max=30")$provincias
-p_id <- as.character(pv$id); p_nom <- norm(pv$nombre)
+p_id <- as.character(pv$id)
+p_nom <- norm(pv$nombre)
 mapid <- setNames(p_id, p_nom)
 # The panel names these two provinces differently from georef
 mapid[["CAPITAL FEDERAL"]]  <- p_id[grepl("AUTONOMA", p_nom)][1]
@@ -126,7 +157,8 @@ if (fs::file_exists(OUT_CENT)) {
   cent <- rbindlist(lapply(seq_len(nrow(deps)), function(i){
     u <- sprintf("https://apis.datos.gob.ar/georef/api/departamentos?nombre=%s&provincia=%s&max=1&campos=centroide",
                  utils::URLencode(as.character(deps$departamento[i]), reserved = TRUE), deps$prov_id[i])
-    r <- GJ(u); Sys.sleep(0.15)
+    r <- GJ(u)
+    Sys.sleep(0.15)
     la <- lo <- NA_real_
     if (!is.null(r) && length(r$departamentos) > 0 && nrow(r$departamentos) > 0) {
       la <- tryCatch(as.numeric(r$departamentos$centroide$lat[1]), error = function(e) NA_real_)
@@ -138,13 +170,16 @@ if (fs::file_exists(OUT_CENT)) {
   fwrite(cent, OUT_CENT, na = "NA", bom = TRUE)
 }
 est <- merge(est, cent, by = c("provincia","departamento"), all.x = TRUE)
+# The merge must keep one row per station
+stopifnot(!anyDuplicated(est$nro_inscripcion))
 
 # 1.4 Geocoders ----
 
 # Query georef: up to 5 candidates, keep the first that passes the department check
 geo_georef <- function(dir, prov_id, dep_ours, loc){
   intento <- function(u){
-    r <- GJ(u); Sys.sleep(0.2)
+    r <- GJ(u)
+    Sys.sleep(0.2)
     if (is.null(r) || length(r$direcciones) == 0 || nrow(r$direcciones) == 0) return(NULL)
     dd  <- r$direcciones
     lat <- tryCatch(dd$ubicacion$lat, error = function(e) rep(NA, nrow(dd)))
@@ -166,7 +201,8 @@ geo_nominatim <- function(q, clat, clon, d = 0.45){
   vb <- if (is.na(clat)) "" else sprintf("&viewbox=%f,%f,%f,%f&bounded=1", clon-d, clat+d, clon+d, clat-d)
   u  <- paste0("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=ar&q=",
                utils::URLencode(q, reserved = TRUE), vb)
-  r <- tryCatch({ con <- url(u, headers = c("User-Agent" = UA)); on.exit(close(con), add = TRUE)
+  r <- tryCatch({ con <- url(u, headers = c("User-Agent" = UA))
+                  on.exit(close(con), add = TRUE)
                   jsonlite::fromJSON(paste(readLines(con, warn = FALSE), collapse = "")) },
                 error = function(e) NULL)
   Sys.sleep(1.1)                                 # Usage policy: 1 request per second
@@ -180,35 +216,61 @@ if (fs::file_exists(OUT_GEO)) {
   pend  <- est[!nro_inscripcion %in% hecho$nro_inscripcion]
   cat("Resuming: done", nrow(hecho), "| pending", nrow(pend), "\n")
 } else {
-  hecho <- NULL; pend <- est
+  hecho <- NULL
+  pend <- est
   cat("New run:", nrow(pend), "stations\n")
 }
-cat("Stations without a department (cannot be geocoded):", sum(is.na(pend$departamento)), "\n")
+# A station without a department is still sent to the geocoders. georef cannot
+# match it, because the department check fails. Nominatim is searched without a
+# box if the centroid is missing, and its match is saved as exact.
+cat("Stations without a department (still sent to Nominatim):", sum(is.na(pend$departamento)), "\n")
 
 # Shuffle the order. The panel is sorted by province, so the match rates printed
 # during a partial run would be biased otherwise. The seed keeps it reproducible.
-set.seed(1); pend <- pend[sample(.N)]
+set.seed(1)
+pend <- pend[sample(.N)]
 
 # Test mode: with the environment variable GEO_N_TEST=30 only 30 stations are
-# processed, to check that everything works before the long run.
+# processed, to check that everything works before the long run. The variable
+# also limits sections 2 and 4, and the script stops in section 4 before the
+# audit is applied. In a new data folder a test run can stop with an error in
+# section 3 or 4, when a step has nothing to do and its cache file does not exist.
 .n_test <- suppressWarnings(as.integer(Sys.getenv("GEO_N_TEST", "0")))
 if (!is.na(.n_test) && .n_test > 0) {
   pend <- head(pend, .n_test)
   cat("Test mode: only", nrow(pend), "stations\n")
 }
 
-acum <- vector("list", nrow(pend)); n_ok <- 0L
+acum <- vector("list", nrow(pend))
+n_ok <- 0L
 for (i in seq_len(nrow(pend))) {
-  r <- pend[i]; d <- limpia_dir(r$direccion)
-  fuente <- "centroide_depto"; lat <- r$clat; lon <- r$clon; det <- NA_character_
+  r <- pend[i]
+  d <- limpia_dir(r$direccion)
+  fuente <- "centroide_depto"
+  lat <- r$clat
+  lon <- r$clon
+  det <- NA_character_
   # Highway addresses skip georef and go straight to Nominatim
   z <- if (!r$ruta && !is.na(r$prov_id)) geo_georef(d, r$prov_id, r$departamento, r$localidad) else NULL
-  if (!is.null(z)) { fuente <- "georef"; lat <- z$lat; lon <- z$lon; det <- z$dep }
+  if (!is.null(z)) {
+    fuente <- "georef"
+    lat <- z$lat
+    lon <- z$lon
+    det <- z$dep
+  }
   else {
     q <- paste(d, r$localidad, r$provincia, "Argentina", sep = ", ")
     z2 <- geo_nominatim(q, r$clat, r$clon)
-    if (!is.null(z2)) { fuente <- "nominatim"; lat <- z2$lat; lon <- z2$lon; det <- substr(z2$nom, 1, 90) }
+    if (!is.null(z2)) {
+      fuente <- "nominatim"
+      lat <- z2$lat
+      lon <- z2$lon
+      det <- substr(z2$nom, 1, 90)
+    }
   }
+  # A match gets fuente "georef" or "nominatim" and precision "exacta". Without a
+  # match the station gets the department centroid, with fuente "centroide_depto"
+  # and precision "aproximada", or "sin_dato" in both columns if there is no centroid.
   acum[[i]] <- data.table(
     nro_inscripcion = r$nro_inscripcion, provincia = r$provincia, departamento = r$departamento,
     localidad = r$localidad, direccion = r$direccion, tipo = ifelse(r$ruta, "ruta", "urbana"),
@@ -245,11 +307,13 @@ cat("File:", as.character(OUT_GEO), "\n")
 # The structured search takes street and number, city, county (the department) and
 # state (the province) as separate fields.
 #
-# Do not run two geocoding passes at once. Nominatim allows 1 request
-# per second in total, and two processes risk getting the IP address blocked.
+# Do not run two geocoding passes at once. The request limit of Nominatim applies
+# to both together, and two processes risk getting the IP address blocked.
 #
-# With the environment variable GEO_PARSE_ONLY=1 the script makes no requests and
-# only prints how a sample of addresses is split into street and number.
+# With the environment variable GEO_PARSE_ONLY=1 the script stops before the
+# second pass and only prints how a sample of addresses is split into street and
+# number. Section 1 has run by then: it asks georef for the province ids and
+# geocodes any station that is not yet in geocodificacion_estaciones.csv.
 
 options(timeout = 60)
 
@@ -262,7 +326,7 @@ norm <- function(x) toupper(trimws(iconv(as.character(x), "", "ASCII//TRANSLIT")
 
 limpia_dir <- function(x){
   s0 <- as.character(x)
-  # Some addresses come glued together ("RutaProvincial4Kilometro4"): always split
+  # Some addresses come glued together ("Ruta4Km12"): always split
   # camelCase, then split letter-digit boundaries only if there is still no space
   s0 <- gsub("([a-z])([A-Z])", "\\1 \\2", s0)
   if (!grepl(" ", trimws(s0))) {
@@ -275,10 +339,13 @@ limpia_dir <- function(x){
   s0 <- gsub("N[º°]", " ", s0)
   s0 <- gsub("\\bNro\\.?\\b", " ", s0, ignore.case = TRUE)
   s <- norm(s0)
-  s <- gsub("\\(.*?\\)", " ", s); s <- gsub("\\s+-\\s+[A-Z ]+$", " ", s)
-  s <- gsub("\\bAVDA\\.?\\b|\\bAV\\.", "AV ", s); s <- gsub("\\bGRAL\\.?\\b", "GENERAL ", s)
+  s <- gsub("\\(.*?\\)", " ", s)
+  s <- gsub("\\s+-\\s+[A-Z ]+$", " ", s)
+  s <- gsub("\\bAVDA\\.?\\b|\\bAV\\.", "AV ", s)
+  s <- gsub("\\bGRAL\\.?\\b", "GENERAL ", s)
   s <- gsub("\\bBV\\.?\\b|\\bBVAR\\.?\\b", "BOULEVARD ", s)
-  s <- gsub("\\bESQ\\.?\\b|\\bESQUINA\\b", " Y ", s); s <- gsub("S/N[ºO]?|SIN NUMERO", " ", s)
+  s <- gsub("\\bESQ\\.?\\b|\\bESQUINA\\b", " Y ", s)
+  s <- gsub("S/N[ºO]?|SIN NUMERO", " ", s)
   s <- gsub("[^A-Z0-9 ]", " ", s)
   gsub("\\s+", " ", trimws(s))
 }
@@ -290,6 +357,14 @@ es_interseccion <- function(s) grepl(" Y | E ", s)
 # few other cities the street name is itself a number ("CALLE 66", "AV 520"): if
 # nothing but a generic word is left after removing the number, the address is not
 # split and the whole string is the street name.
+#
+# Known limits:
+#   - An initial "E" or "Y" is read as the "and" of a corner: "Av. E. Peron 1234"
+#     gives the street "AV" and no number.
+#   - A compass word at the end of a street name is dropped: "Av. Costanera Sur"
+#     gives "AV COSTANERA".
+#   - "S/Nº" leaves an "S" and a lower-case "nº" leaves "NO" at the end of the
+#     street name.
 GENERICOS <- c("", "AV", "AVENIDA", "CALLE", "CALLES", "BOULEVARD", "DIAGONAL", "RUTA")
 parse_calle_altura <- function(d){
   s <- limpia_dir(d)
@@ -307,12 +382,13 @@ parse_calle_altura <- function(d){
   list(calle = s, altura = "")
 }
 
-# Offline test mode ----
+# Parse-only test mode ----
 if (nzchar(Sys.getenv("GEO_PARSE_ONLY"))) {
   g <- fread(IN_GEO, encoding = "UTF-8")
   pend <- g[precision == "aproximada" & tipo == "urbana"]
-  set.seed(5); pend <- pend[sample(.N, min(18, .N))]
-  cat("How addresses are split (no API calls)\n")
+  set.seed(5)
+  pend <- pend[sample(.N, min(18, .N))]
+  cat("How addresses are split (this section makes no API calls)\n")
   pr <- rbindlist(lapply(seq_len(nrow(pend)), function(i){
     z <- parse_calle_altura(pend$direccion[i])
     data.table(original = substr(pend$direccion[i], 1, 34),
@@ -334,7 +410,8 @@ nomi_estructurado <- function(calle, altura, ciudad, depto, prov, clat, clon, d 
   if (!is.na(clat))
     p <- c(p, sprintf("viewbox=%f,%f,%f,%f", clon-d, clat+d, clon+d, clat-d), "bounded=1")
   u <- paste0("https://nominatim.openstreetmap.org/search?", paste(p, collapse = "&"))
-  r <- tryCatch({ con <- url(u, headers = c("User-Agent" = UA)); on.exit(close(con), add = TRUE)
+  r <- tryCatch({ con <- url(u, headers = c("User-Agent" = UA))
+                  on.exit(close(con), add = TRUE)
                   jsonlite::fromJSON(paste(readLines(con, warn = FALSE), collapse = "")) },
                 error = function(e) NULL)
   Sys.sleep(1.1)                                  # Usage policy: 1 request per second
@@ -360,13 +437,16 @@ if (fs::file_exists(OUT_P2)) {
 # Network test: GEO_N_TEST=15 runs only 15 random stations, before the long run
 .n_test <- suppressWarnings(as.integer(Sys.getenv("GEO_N_TEST", "0")))
 if (!is.na(.n_test) && .n_test > 0) {
-  set.seed(9); pend <- pend[sample(.N, min(.n_test, .N))]
+  set.seed(9)
+  pend <- pend[sample(.N, min(.n_test, .N))]
   cat("Test mode:", nrow(pend), "stations\n")
 }
 
-acum <- vector("list", nrow(pend)); n_ok <- 0L
+acum <- vector("list", nrow(pend))
+n_ok <- 0L
 for (i in seq_len(nrow(pend))) {
-  r <- pend[i]; z <- parse_calle_altura(r$direccion)
+  r <- pend[i]
+  z <- parse_calle_altura(r$direccion)
   h <- nomi_estructurado(z$calle, z$altura, r$localidad, r$departamento, r$provincia, r$clat, r$clon)
   if (!is.null(h)) {
     n_ok <- n_ok + 1L
@@ -392,7 +472,6 @@ cat("\nSecond pass done. Rescued:", n_ok, "of", nrow(pend), "\n")
 # Input:  geocodificacion_estaciones.csv, geocodificacion_pass2.csv
 # Output: geocodificacion_final.csv         (consolidated, 8,720 rows)
 #         centroides_localidad.csv          (locality centroids, reused as a cache)
-#         variables_espaciales_estacion.csv (distance to the nearest refinery)
 # The station-level files merge on nro_inscripcion.
 #
 # Stations with no address-level match were sitting on the centroid of their
@@ -402,17 +481,26 @@ cat("\nSecond pass done. Rescued:", n_ok, "of", nrow(pend), "\n")
 # where the station is.
 #
 # Levels of the precision column in the consolidated file:
-#   exacta        geocoded address (first and second pass); good for every variable
+#   exacta        geocoded address (first and second pass, or geocoded again in
+#                 section 4), kilometer post (section 5) or official coordinate
+#                 (section 6). 08_station_variables.R uses these points for every
+#                 variable. A kilometer post is precise to about 1-2 km, which is
+#                 coarser than the 1 km radius of the rival counts
 #   localidad     town center; fine for distance to a refinery or for regions, not
 #                 for nearest-rival measures, because all the stations of a town
 #                 share the same point
 #   departamento  department centroid, last resort
 #   sin_dato      neither locality nor department
 #
+# km_al_centroide is the distance from the first-pass point to the department
+# centroid. The later sections do not recompute it. Section 4 sets it to 0 for the
+# stations it downgrades, and sections 5 and 6 set it to missing for the stations
+# they place.
+#
 # The station-year panel of nearby rivals (variables_espaciales_panel.csv) is not
 # rebuilt here and stays on the exact subset. Section 1 of 08_station_variables.R
-# builds it, and writes variables_espaciales_estacion.csv again from the final
-# coordinates, so that copy is the one to use.
+# builds it, and writes variables_espaciales_estacion.csv from the final
+# coordinates.
 # Sections 4 to 6 below edit geocodificacion_final.csv in place.
 
 options(timeout = 60)
@@ -438,7 +526,9 @@ cat("Initial state, exact:", sum(g$precision == "exacta"), "| to improve:", sum(
 
 # 3.2 Province ids (georef) ----
 pv <- GJ("https://apis.datos.gob.ar/georef/api/provincias?max=30")$provincias
-p_id <- as.character(pv$id); p_nom <- norm(pv$nombre); mapid <- setNames(p_id, p_nom)
+p_id <- as.character(pv$id)
+p_nom <- norm(pv$nombre)
+mapid <- setNames(p_id, p_nom)
 mapid[["CAPITAL FEDERAL"]]  <- p_id[grepl("AUTONOMA", p_nom)][1]
 mapid[["TIERRA DEL FUEGO"]] <- p_id[grepl("TIERRA DEL FUEGO", p_nom)][1]
 
@@ -457,7 +547,8 @@ if (nrow(locs)) {
     if (!is.na(locs$prov_id[i])) {
       u <- sprintf("https://apis.datos.gob.ar/georef/api/localidades?nombre=%s&provincia=%s&campos=centroide&max=1",
                    utils::URLencode(as.character(locs$localidad[i]), reserved = TRUE), locs$prov_id[i])
-      r <- GJ(u); Sys.sleep(0.12)
+      r <- GJ(u)
+      Sys.sleep(0.12)
       if (!is.null(r) && length(r$localidades) > 0 && nrow(r$localidades) > 0) {
         la <- tryCatch(as.numeric(r$localidades$centroide$lat[1]), error = function(e) NA_real_)
         lo <- tryCatch(as.numeric(r$localidades$centroide$lon[1]), error = function(e) NA_real_)
@@ -478,6 +569,7 @@ g[up, `:=`(lat = llat, lon = llon, fuente = "centroide_localidad", precision = "
 g[precision == "aproximada", precision := "departamento"]          # The ones that stay on the department centroid
 g[is.na(lat), precision := "sin_dato"]
 g[, c("llat","llon") := NULL]
+check_final(g)
 fwrite(g, FINAL, na = "NA", bom = TRUE)
 
 cat("\nConsolidated file: geocodificacion_final.csv\n")
@@ -515,10 +607,17 @@ cat(sprintf("Located (exact or locality): %d (%.1f%%)\n",
 #     downgraded to the locality centroid;
 #   - no such point, and the original was 10-20 km away (may be a large city): left
 #     unchanged.
-# Urban addresses only; highway addresses are handled in section 5.
+# The audit only covers urban exact matches in a locality that has a centroid in
+# centroides_localidad.csv. Section 3 only downloads a centroid for a locality
+# with at least one station without an exact match. Exact matches in the other
+# localities and on highways are not checked.
 #
-# Test run on 8 stations, which leaves the final file untouched:
-#   GEO_N_TEST=8 Rscript code/07_geocode_stations.R   (stops after this section)
+# Test run on 8 stations:
+#   GEO_N_TEST=8 Rscript code/07_geocode_stations.R
+# The variable also limits sections 1 and 2, and the script stops in this section
+# before the audit is applied. Section 3 has rebuilt geocodificacion_final.csv by
+# then, without the corrections of sections 4 to 6. Run the script again without
+# GEO_N_TEST before using the file.
 
 options(timeout = 60)
 
@@ -532,8 +631,10 @@ UMBRAL_MAL  <- 20   # Downgrade to locality only if the original was farther tha
 
 norm <- function(x) toupper(trimws(iconv(as.character(x), "", "ASCII//TRANSLIT")))
 haversine <- function(lat1, lon1, lat2, lon2) {
-  R <- 6371.0; p <- pi/180
-  dlat <- (lat2-lat1)*p; dlon <- (lon2-lon1)*p
+  R <- 6371.0
+  p <- pi/180
+  dlat <- (lat2-lat1)*p
+  dlon <- (lon2-lon1)*p
   a <- sin(dlat/2)^2 + cos(lat1*p)*cos(lat2*p)*sin(dlon/2)^2
   2*R*asin(pmin(1, sqrt(a)))
 }
@@ -543,14 +644,20 @@ limpia_dir <- function(x){
   s0 <- as.character(x)
   s0 <- gsub("([a-z])([A-Z])", "\\1 \\2", s0)
   if (!grepl(" ", trimws(s0))) {
-    s0 <- gsub("([A-Za-z])([0-9])", "\\1 \\2", s0); s0 <- gsub("([0-9])([A-Za-z])", "\\1 \\2", s0)
+    s0 <- gsub("([A-Za-z])([0-9])", "\\1 \\2", s0)
+    s0 <- gsub("([0-9])([A-Za-z])", "\\1 \\2", s0)
   }
-  s0 <- gsub("Â", "", s0); s0 <- gsub("N[º°]", " ", s0); s0 <- gsub("\\bNro\\.?\\b", " ", s0, ignore.case = TRUE)
+  s0 <- gsub("Â", "", s0)
+  s0 <- gsub("N[º°]", " ", s0)
+  s0 <- gsub("\\bNro\\.?\\b", " ", s0, ignore.case = TRUE)
   s <- norm(s0)
-  s <- gsub("\\(.*?\\)", " ", s); s <- gsub("\\s+-\\s+[A-Z ]+$", " ", s)
-  s <- gsub("\\bAVDA\\.?\\b|\\bAV\\.", "AV ", s); s <- gsub("\\bGRAL\\.?\\b", "GENERAL ", s)
+  s <- gsub("\\(.*?\\)", " ", s)
+  s <- gsub("\\s+-\\s+[A-Z ]+$", " ", s)
+  s <- gsub("\\bAVDA\\.?\\b|\\bAV\\.", "AV ", s)
+  s <- gsub("\\bGRAL\\.?\\b", "GENERAL ", s)
   s <- gsub("\\bBV\\.?\\b|\\bBVAR\\.?\\b", "BOULEVARD ", s)
-  s <- gsub("\\bESQ\\.?\\b|\\bESQUINA\\b", " Y ", s); s <- gsub("S/N[ºO]?|SIN NUMERO", " ", s)
+  s <- gsub("\\bESQ\\.?\\b|\\bESQUINA\\b", " Y ", s)
+  s <- gsub("S/N[ºO]?|SIN NUMERO", " ", s)
   s <- gsub("[^A-Z0-9 ]", " ", s)
   gsub("\\s+", " ", trimws(s))
 }
@@ -562,7 +669,8 @@ parse_calle_altura <- function(d){
   s <- trimws(gsub("\\s+(OESTE|ESTE|NORTE|SUR)\\s*$", "", s))
   m <- regmatches(s, regexpr("[0-9]{1,6}\\s*$", s))
   if (length(m) == 1L && nzchar(m)) {
-    altura <- trimws(m); resto <- trimws(sub("[0-9]{1,6}\\s*$", "", s))
+    altura <- trimws(m)
+    resto <- trimws(sub("[0-9]{1,6}\\s*$", "", s))
     if (norm(resto) %in% GENERICOS) return(list(calle = s, altura = ""))
     return(list(calle = resto, altura = altura))
   }
@@ -581,7 +689,8 @@ nomi_ciudad <- function(calle, altura, ciudad, depto, prov, llat, llon, d = 0.22
     p <- c(p, sprintf("county=%s", utils::URLencode(as.character(depto), reserved = TRUE)))
   p <- c(p, sprintf("viewbox=%f,%f,%f,%f", llon-d, llat+d, llon+d, llat-d), "bounded=1")
   u <- paste0("https://nominatim.openstreetmap.org/search?", paste(p, collapse = "&"))
-  r <- tryCatch({ con <- url(u, headers = c("User-Agent" = UA)); on.exit(close(con), add = TRUE)
+  r <- tryCatch({ con <- url(u, headers = c("User-Agent" = UA))
+                  on.exit(close(con), add = TRUE)
                   jsonlite::fromJSON(paste(readLines(con, warn = FALSE), collapse = "")) },
                 error = function(e) NULL)
   Sys.sleep(1.1)                                  # Usage policy: 1 request per second
@@ -607,13 +716,15 @@ if (fs::file_exists(CACHE)) {
 } else ya <- NULL
 .n_test <- suppressWarnings(as.integer(Sys.getenv("GEO_N_TEST", "0")))
 if (!is.na(.n_test) && .n_test > 0) {
-  set.seed(3); cola <- cola[sample(.N, min(.n_test, .N))]
+  set.seed(3)
+  cola <- cola[sample(.N, min(.n_test, .N))]
   cat("Test mode:", nrow(cola), "stations\n")
 }
 
 acum <- vector("list", nrow(cola))
 for (i in seq_len(nrow(cola))) {
-  r <- cola[i]; z <- parse_calle_altura(r$direccion)
+  r <- cola[i]
+  z <- parse_calle_altura(r$direccion)
   h <- nomi_ciudad(z$calle, z$altura, r$localidad, r$departamento, r$provincia, r$llat, r$llon)
   if (!is.null(h)) {
     d1 <- haversine(h$lat, h$lon, r$llat, r$llon)
@@ -632,9 +743,9 @@ for (i in seq_len(nrow(cola))) {
 }
 res <- fread(CACHE, encoding = "UTF-8")
 
-# In test mode print what the API returned and stop before touching the final file
+# In test mode print what the API returned and stop before applying the audit
 if (!is.na(.n_test) && .n_test > 0) {
-  cat("\nTest mode results (nothing is overwritten)\n")
+  cat("\nTest mode results (the audit is not applied)\n")
   print(res[, .(nro_inscripcion, d0, d1, found, detalle = substr(detalle,1,50))])
   quit(status = 0)   # as above: test mode ends the session
 }
@@ -657,7 +768,8 @@ for (ni in baja_ni) {
   g[.(ni), `:=`(lat = llat, lon = llon, fuente = "centroide_localidad",
                 precision = "localidad", km_al_centroide = 0, detalle = "bajada de exacta erronea")]
 }
-n_corr <- nrow(corr); n_baja <- length(baja_ni)
+n_corr <- nrow(corr)
+n_baja <- length(baja_ni)
 n_deja <- nrow(res) - n_corr - n_baja
 cat(sprintf("\nDecisions\n  Corrected (new point inside the town): %d\n  Downgraded to locality (wrong and not recoverable): %d\n  Left unchanged (10-20 km, possibly a large city): %d\n",
     n_corr, n_baja, n_deja))
@@ -670,11 +782,13 @@ cat(sprintf("  >20 km:  before %d, after %d\n", au[d_loc>20,.N], au[precision=="
 cat(sprintf("  >10 km:  before %d, after %d\n", au[d_loc>10,.N], au[precision=="exacta" & d_loc2>10,.N]))
 cat(sprintf("  p99 (km): before %.1f, after %.1f\n",
     quantile(au$d_loc,.99,na.rm=TRUE), quantile(g[precision=="exacta"&tipo=="urbana"]$d_loc2,.99,na.rm=TRUE)))
-cat("\nNew breakdown by precision\n"); print(g[, .N, by=precision][order(-N)])
+cat("\nNew breakdown by precision\n")
+print(g[, .N, by=precision][order(-N)])
 
 # Save with the same columns as the input file
 cols <- c("provincia","localidad","nro_inscripcion","departamento","direccion","tipo",
           "lat","lon","fuente","precision","km_al_centroide","detalle")
+check_final(g)
 fwrite(g[, ..cols], FIN, na = "NA", bom = TRUE)
 cat("\ngeocodificacion_final.csv overwritten\n")
 
@@ -696,31 +810,45 @@ cat("\ngeocodificacion_final.csv overwritten\n")
 # Stored trimmed as postes_km_dnv.csv (cod_ruta, ruta_num, progresiva, lat, lon).
 #
 # Limitations:
-#   - National highways only. Provincial routes are not in the source, so they are
-#     not resolved here.
+#   - The posts cover national highways only. The parser reads the route number
+#     and drops the class, so an address on a provincial route is looked up among
+#     the posts of the national highway with the same number. It is placed there
+#     when that highway has a post near the km and the point passes the distance
+#     check below. See docs/open_issues.md.
 #   - The posts date from 2018-19: newer bypasses and detours can shift some km by
 #     a few km. Still far better than the town center.
 #   - Precision of about 1-2 km (one post per km or so). These stations get
-#     fuente = "poste_km_dnv" and keep tipo = "ruta", so the analysis can tell them
-#     apart from urban addresses.
+#     fuente = "poste_km_dnv" and precision = "exacta", and keep tipo = "ruta".
+#     08_station_variables.R selects on precision and does not read fuente, so
+#     its rival counts include them like any other exact match.
 # Only stations without an exact location are touched.
 
 FIN    <- file.path(DIR_INT, "geocodificacion_final.csv")
 POSTES <- file.path(DIR_INT, "postes_km_dnv.csv")
 if (!file.exists(POSTES)) POSTES <- file.path("data", "postes_km_dnv.csv")   # copy in the repository
+# The distance check needs a current location. A station without coordinates is
+# accepted without the check.
 GATE_KM <- 80   # The new point must fall within 80 km of the current location (catches misparsed routes)
 
 norm <- function(x) toupper(trimws(iconv(as.character(x), "", "ASCII//TRANSLIT")))
 haversine <- function(lat1, lon1, lat2, lon2){
-  R<-6371; p<-pi/180
+  R<-6371
+  p<-pi/180
   a <- sin((lat2-lat1)*p/2)^2 + cos(lat1*p)*cos(lat2*p)*sin((lon2-lon1)*p/2)^2
   2*R*asin(pmin(1,sqrt(a)))
 }
 
-# Route number and km from the text of the address
+# Route number and km from the text of the address:
+#   "RUTA NACIONAL 9 KM 412,5" gives num 9 and km 412.5
+#   "RP 11 KM 20" gives num 11 and km 20, without the class
+# The route number is the first 1 to 3 digits that follow RUTA, RN, RP, R N or R P
+# within four characters, in the text before KM. The km is the number after KM.
+# Forms that give no route number: "Ruta Nacional Nº 9 Km 412", "RUTA NAC. 9" and
+# "R.N. 9". A longer number is cut to its first three digits: "RN 1011" gives 101.
 parse_rutakm <- function(d){
   s <- norm(d)
-  s <- gsub("\\bRUTA NACIONAL\\b","RN ",s); s <- gsub("\\bRUTA PROVINCIAL\\b","RP ",s)
+  s <- gsub("\\bRUTA NACIONAL\\b","RN ",s)
+  s <- gsub("\\bRUTA PROVINCIAL\\b","RP ",s)
   pre <- gsub("KM.*$","",s)
   m <- regmatches(pre, regexpr("(RUTA|RN|RP|R N|R P)\\D{0,4}[0-9]{1,3}", pre))
   num <- if(length(m)) as.integer(regmatches(m, regexpr("[0-9]{1,3}$", m))) else NA_integer_
@@ -730,16 +858,19 @@ parse_rutakm <- function(d){
 }
 
 g <- fread(FIN, encoding="UTF-8")
-P <- fread(POSTES, encoding="UTF-8"); setorder(P, ruta_num, progresiva)
+P <- fread(POSTES, encoding="UTF-8")
+setorder(P, ruta_num, progresiva)
 Plist <- split(P, P$ruta_num)   # Posts by highway, for fast lookup
 
 # Interpolate lat/lon at the requested km along the posts of the highway
 place_on_route <- function(num, km){
   pr <- Plist[[as.character(num)]]
   if (is.null(pr) || !nrow(pr)) return(NULL)
-  below <- pr[progresiva <= km]; above <- pr[progresiva >= km]
+  below <- pr[progresiva <= km]
+  above <- pr[progresiva >= km]
   if (nrow(below) && nrow(above)) {
-    b <- below[.N]; a <- above[1]
+    b <- below[.N]
+    a <- above[1]
     gap <- a$progresiva - b$progresiva
     if (gap == 0) return(list(lat=b$lat, lon=b$lon, gap=0))
     if (gap > 25)  {                                   # Large gap between posts: use the nearest one if within 5 km
@@ -758,37 +889,56 @@ place_on_route <- function(num, km){
 # Targets: highway stations without an exact location, with a route number and a
 # km, on a route number that appears in the DNV posts
 tgt <- g[tipo=="ruta" & precision!="exacta"]
-pk <- rbindlist(lapply(tgt$direccion, function(d){z<-parse_rutakm(d); data.table(num=z$num, km=z$km)}))
+pk <- rbindlist(lapply(tgt$direccion, function(d){
+  z<-parse_rutakm(d)
+  data.table(num=z$num, km=z$km)
+}))
 tgt <- cbind(tgt, pk)
 tgt <- tgt[!is.na(num) & !is.na(km) & num %in% P$ruta_num]
 cat("Candidates (highway, not exact, route number and km, national highway):", nrow(tgt), "\n")
 
-acc <- 0L; rej_gate <- 0L; fail <- 0L; upd <- list()
+acc <- 0L
+rej_gate <- 0L
+fail <- 0L
+upd <- list()
+acc_nocheck <- 0L   # Accepted without the distance check, for lack of a current location
 for (i in seq_len(nrow(tgt))) {
-  r <- tgt[i]; z <- place_on_route(r$num, r$km)
-  if (is.null(z)) { fail <- fail + 1L; next }
+  r <- tgt[i]
+  z <- place_on_route(r$num, r$km)
+  if (is.null(z)) {
+    fail <- fail + 1L
+    next
+  }
   dmove <- if (is.na(r$lat)) 0 else haversine(z$lat, z$lon, r$lat, r$lon)   # Distance from the current location
-  if (!is.na(r$lat) && dmove > GATE_KM) { rej_gate <- rej_gate + 1L; next }
+  if (!is.na(r$lat) && dmove > GATE_KM) {
+    rej_gate <- rej_gate + 1L
+    next
+  }
   acc <- acc + 1L
+  if (is.na(r$lat)) acc_nocheck <- acc_nocheck + 1L
   upd[[length(upd)+1]] <- data.table(nro_inscripcion=r$nro_inscripcion, lat=z$lat, lon=z$lon,
                                      detalle=sprintf("RN%d km%g (poste DNV, gap %.0f km)", r$num, r$km, z$gap))
 }
 cat(sprintf("Accepted: %d | rejected by the distance check (>%d km): %d | no post nearby: %d\n",
             acc, GATE_KM, rej_gate, fail))
+cat("Accepted without the distance check (no current location):", acc_nocheck, "\n")
 
 if (acc) {
-  U <- rbindlist(upd); setkey(g, nro_inscripcion)
+  U <- rbindlist(upd)
+  setkey(g, nro_inscripcion)
   for (i in seq_len(nrow(U))) {
     ni <- U$nro_inscripcion[i]
     g[.(ni), `:=`(lat=U$lat[i], lon=U$lon[i], fuente="poste_km_dnv",
                   precision="exacta", km_al_centroide=NA_real_, detalle=U$detalle[i])]
   }
 }
-cat("\nNew breakdown by precision\n"); print(g[, .N, by=precision][order(-N)])
+cat("\nNew breakdown by precision\n")
+print(g[, .N, by=precision][order(-N)])
 cat("Exact:", g[precision=="exacta",.N], sprintf("(%.1f%%)\n", 100*mean(g$precision=="exacta")))
 
 cols <- c("provincia","localidad","nro_inscripcion","departamento","direccion","tipo",
           "lat","lon","fuente","precision","km_al_centroide","detalle")
+check_final(g)
 fwrite(g[, ..cols], FIN, na="NA", bom=TRUE)
 cat("geocodificacion_final.csv overwritten\n")
 
@@ -811,16 +961,17 @@ cat("geocodificacion_final.csv overwritten\n")
 # per station (the median) in coords_oficiales_energia.csv.
 #
 # Conservative rule: the official coordinates fill only the stations that the
-# cascade left without an exact location (localidad, departamento or sin_dato). The
-# exact matches, already audited, stay as they are; they are about 78 m from the
-# official point anyway. Filled rows get fuente = "energia_oficial" and
-# precision = "exacta".
+# cascade left without an exact location (localidad, departamento or sin_dato).
+# Every station with precision exacta stays as it is. That includes the stations
+# that section 5 placed by kilometer post, which are precise to about 1-2 km.
+# Filled rows get fuente = "energia_oficial" and precision = "exacta".
 
 FIN <- file.path(DIR_INT, "geocodificacion_final.csv")
 CO  <- file.path(DIR_INT, "coords_oficiales_energia.csv")
 if (!file.exists(CO)) CO <- file.path("data", "coords_oficiales_energia.csv")   # copy in the repository
 haversine <- function(lat1, lon1, lat2, lon2){
-  R<-6371; p<-pi/180
+  R<-6371
+  p<-pi/180
   a <- sin((lat2-lat1)*p/2)^2 + cos(lat1*p)*cos(lat2*p)*sin((lon2-lon1)*p/2)^2
   2*R*asin(pmin(1,sqrt(a)))
 }
@@ -840,12 +991,10 @@ if (nrow(v)) {
       nrow(v), 1000*median(v$d), quantile(v$d,.9), 100*mean(v$d>5)))
 }
 
-# Fill only the stations without an exact location that have an official
-# coordinate; exact matches are not touched
+# Fill the stations without an exact location that have an official coordinate
 antes <- g[, .N, by=precision][order(-N)]
 g <- merge(g, co[, .(nro_inscripcion=idempresa, olat, olon)], by="nro_inscripcion", all.x=TRUE)
-# Only coordinates inside the country are used, and only for the stations
-# the cascade left without an exact match.
+# Only coordinates inside the country are used
 fill <- !is.na(g$olat) & g$precision != "exacta"
 g[fill, `:=`(lat=olat, lon=olon, fuente="energia_oficial", precision="exacta",
              km_al_centroide=NA_real_, detalle="coord oficial Energia (Res 314/2016)")]
@@ -860,6 +1009,7 @@ cat("Located (exact or locality):", g[precision %in% c("exacta","localidad"),.N]
 
 cols <- c("provincia","localidad","nro_inscripcion","departamento","direccion","tipo",
           "lat","lon","fuente","precision","km_al_centroide","detalle")
+check_final(g)
 fwrite(g[, ..cols], FIN, na="NA", bom=TRUE)
 cat("geocodificacion_final.csv overwritten\n")
 

@@ -4,9 +4,14 @@
 #
 # Input:  eess_all_cleaned7_alternative_sinceappearance.rds
 #         crosswalk_localidad_departamento.csv  (frozen crosswalk, read by default;
-#                                                a copy ships in data/)
+#                                                the copy in the interim folder
+#                                                is read when it exists, and the
+#                                                copy in data/ otherwise)
 #         crosswalk_correcciones_auditoria.csv  (reviewed corrections; rebuild only)
-#         georef_departamentos_ref.csv          (official list of departments)
+#         georef_departamentos_ref.csv          (official list of departments,
+#                                                optional: without it the
+#                                                province membership check is
+#                                                skipped)
 # Output: eess_all_cleaned7_alternative_sinceappearance_con_crosswalk.rds
 #         crosswalk_localidad_departamento.csv  (rewritten only when rebuilding)
 #
@@ -18,14 +23,16 @@
 # "Al público", one bandera (brand) per station, unbranded stations counted as
 # individual firms):
 #   stations in a monopoly market:  11.45% by locality -> 2.02% by department
-#                                   (core 9.83 -> 0.35, periphery 15.17 -> 5.84)
+#                                   (core 9.83 -> 0.35, periphery 15.17 -> 5.84;
+#                                   the core is Buenos Aires, the City of Buenos
+#                                   Aires, Santa Fe, Córdoba, Entre Ríos and
+#                                   La Pampa)
 #   monopoly markets:               43.87% by locality -> 17.91% by department
 #
 # The crosswalk covers 1,398 (province, locality) pairs. Each pair was checked
 # against georef by province id, the residual was assigned from the station
 # addresses and external sources, and the resulting 60 corrections are listed,
-# with the reason for each one, in crosswalk_correcciones_auditoria.csv
-# (crosswalk_revisados_auditoria.csv holds the cases reviewed and left unchanged).
+# with the reason for each one, in crosswalk_correcciones_auditoria.csv.
 #
 # crosswalk_localidad_departamento.csv, with a `fuente` column that records where
 # each assignment comes from, is kept frozen as reviewed reference data: by
@@ -56,8 +63,6 @@ XW_OUT  <- file.path(DIR_INT, "crosswalk_localidad_departamento.csv")
 XW_IN   <- if (file.exists(XW_OUT)) XW_OUT else file.path("data", "crosswalk_localidad_departamento.csv")
 XW_CORR <- file.path(DIR_INT, "crosswalk_correcciones_auditoria.csv")   # sep = "|"
 if (!file.exists(XW_CORR)) XW_CORR <- file.path("data", "crosswalk_correcciones_auditoria.csv")
-
-`%||%` <- function(a, b) if (is.null(a) || length(a) == 0 || identical(a, "")) b else a
 
 # Normalization helpers ----
 strip_acc <- function(x) chartr("áéíóúüñÁÉÍÓÚÜÑàèìòù", "aeiouunAEIOUUNaeiou", x)
@@ -173,6 +178,8 @@ if (!REBUILD_FROM_API && file.exists(XW_IN)) {
   pairs[, `:=`(departamento = NA_character_, fuente = NA_character_)]
   pairs[provincia == "CAPITAL FEDERAL", `:=`(departamento = "CABA", fuente = "caba")]
 
+  # fuente records the endpoint that answered (georef_<endpoint>). The frozen
+  # file carries the single label "georef" for these rows.
   cascada <- c("localidades-censales","localidades","asentamientos","departamentos")
   for (i in which(is.na(pairs$departamento))) {
     provid <- PID[[pairs$provincia[i]]]
@@ -264,6 +271,8 @@ b[, loc_key := trimws(localidad)]
 b   <- merge(b, xwk, by = c("provincia","loc_key"), all.x = TRUE)
 b[, loc_key := NULL]
 stopifnot(nrow(b) == n0)
+# Stop if a row outside the locality "N/D" is left without a department
+stopifnot(b[is.na(departamento), all(trimws(localidad) == "N/D")])
 n_na <- b[is.na(departamento), .N]
 message(sprintf("  rows without department: %d  (expected: 95 = locality 'N/D')", n_na))
 if (n_na != 95) warning(sprintf("unexpected number of NA rows: %d (expected 95)", n_na))

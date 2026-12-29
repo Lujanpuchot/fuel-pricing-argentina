@@ -4,7 +4,7 @@
 #
 # The data are not in the repository: the raw and intermediate files add up to
 # about 10 GB. ROOT is the folder that holds them, with the tree described in
-# the README. It is looked up in this order:
+# data/README.md. It is looked up in this order:
 #
 #   1. the environment variable FUEL_DATA_ROOT, if it is set;
 #   2. Dropbox/Trabajo/Tesis under the user's home folder, which is where I keep

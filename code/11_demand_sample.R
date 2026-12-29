@@ -12,13 +12,13 @@
 # Gasoline and diesel are separate systems and PRODUCT_SYSTEM picks one;
 # gasoline is the one the main result rests on.
 #
-# Three choices this script does not make on its own, because they are open and
-# are argued in docs/open_issues.md:
+# Three choices this script does not make on its own. The first and the third are
+# argued in docs/open_issues.md and the second in docs/analysis_plan.md:
 #   - the outlets that report volume in litres are rescaled here only if
 #     RESCALE_LITRES is TRUE, which is off until the rule is settled (issue 1);
 #   - market size has three candidate definitions and MARKET_SIZE picks one;
 #   - the price is the one reported net of taxes, with the reconstruction from
-#     the pump price and the tax schedule still to be built (issue 3).
+#     the pump price and the tax schedule still to be built.
 # Running it with different settings is the point: the estimation should be
 # repeated across them rather than reported for one.
 
@@ -104,7 +104,7 @@ market_size <- function(pm, rule) {
     max_pasado    = pmax(same_quarter(1), same_quarter(2), na.rm = TRUE),
     # a physical potential from population and car ownership, which needs the
     # covariates of 09_market_data.R and is not built here yet
-    potencial     = stop("the physical market size is not built yet (see docs/open_issues.md)"),
+    potencial     = stop("the physical market size is not built yet (see docs/analysis_plan.md)"),
     stop("unknown market size rule: ", rule)
   )
   tot[, M := 1.5 * q_ref]

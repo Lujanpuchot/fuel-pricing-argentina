@@ -9,8 +9,8 @@
 # Output: one covar_*.csv per block in DIR_COVAR
 #
 # Parts 1 and 2 build the department-level series, and part 2 extends part 1,
-# so they run in that order. Part 3 reads the dictionary part 1 writes, part 6
-# reads part 5, and part 8 reads parts 5 and 6.
+# so they run in that order. Part 3 reads the dictionary part 1 writes, part 4
+# reads part 3, part 6 reads part 5, and part 8 reads parts 5 and 6.
 
 suppressPackageStartupMessages({
   library(data.table)
@@ -320,8 +320,9 @@ print(ext[codigo_departamento_indec==2000 &
 
 # 3. Population by department ----
 
-# Population by department and year, the market-size covariate of the BLP
-# demand model.
+# Population by department and year. 12_estimation_sample.R joins it onto the
+# estimation sample. It is also an input for the physical market size of the BLP
+# demand model, and that market size is not built yet.
 #
 # Input:  indec_proyeccion_departamentos_10_25.pdf (downloaded if missing),
 #         cep_diccionario_depto.csv (written by part 1)
@@ -533,8 +534,9 @@ cat("  p99 =", round(100*quantile(g$gmax, .99, na.rm=TRUE),2), "% | max =", roun
 # Dinámicas)", at datos.energia.gob.ar. The raw files (about 1.1 GB) sit in
 # covariables_mercado/raw_sesco/ and are not downloaded by this script; only the
 # small aggregates are written to covariables_mercado/:
-#   covar_sesco_ventas_prov.csv     province x product x channel x month (market size
-#                                   for the BLP and external check on the volumes)
+#   covar_sesco_ventas_prov.csv     province x product x channel x month (a candidate
+#                                   for the market size of the BLP and an external
+#                                   check on the volumes, not used yet)
 #   covar_sesco_ventas_empresa.csv  company x province x product x month, gasoline and
 #                                   diesel in the retail channel only (shares by brand)
 #   covar_sesco_refinacion.csv      refinery x concept x month: inputs processed and
@@ -573,10 +575,10 @@ fwrite(B, fs::path(DIR,"covar_sesco_ventas_empresa.csv"), bom=TRUE)
 cat("[covar_sesco_ventas_empresa.csv]", nrow(B), "rows |", uniqueN(B$empresa), "companies\n")
 
 # Check 1: national total of gasoline and diesel in the retail channel, by year
-cat("\nCheck 1, against the station panel: national total of focal products, retail channel (thousand m3 per year)\n")
+cat("\nCheck 1, against the station panel: national total of gasoline and diesel, all grades, retail channel (thousand m3 per year)\n")
 v1 <- B[, .(miles_m3 = round(sum(cantidad)/1e3)), by=anio][order(anio)]
 print(v1)
-cat("(station panel benchmark: 10-17.5 M m3 per year with the outlier filter)\n")
+cat("(station panel benchmark: 9.1-18.1 M m3 per year in 2005-2024, with the 3,000 m3 cap of 10_descriptives.R)\n")
 
 # Check 2: YPF share of gasoline and diesel in the retail channel
 cat("\nCheck 2: YPF share by year (%)\n")
@@ -851,8 +853,8 @@ if (fs::file_exists(f_ce)) {
 #      of fuel, by decile of per capita income and by region. They discipline the
 #      income-price interaction in the GMM without the need for local income data.
 #  (2) Car ownership by province, an input for a "physical" market size
-#      (population x ownership rate x average consumption), used as a robustness
-#      check.
+#      (population x ownership rate x average consumption), which is not built
+#      yet.
 #
 # Fuel expenditure is COICOP class "A0722" (fuels and lubricants for personal
 # transport equipment). A household owns a car when propauto >= 2: the variable
@@ -1058,7 +1060,8 @@ if (file.exists(f20)) {
 M[is.na(p_crudo_ypf), fuente_crudo := "retropolado ratio P/Brent 2006"]
 M[is.na(p_crudo_ypf), p_crudo_ypf := brent_usd_m3 * r06]
 # Rescale the 2005 level (and 2004, if reported) to the realized price of the
-# 20-F, keeping the monthly shape of Brent
+# 20-F, keeping the monthly shape of Brent. December is the only month of 2004
+# in the window, and it is set to the 2004 annual average of the 20-F.
 if (length(a05) && !is.na(a05)) {
   esc <- a05 * BBL_M3 / M[anio == 2005, mean(p_crudo_ypf)]
   M[anio == 2005, `:=`(p_crudo_ypf = p_crudo_ypf * esc, fuente_crudo = "retropolado 20-F 2005 × forma Brent")]
@@ -1079,9 +1082,10 @@ if (length(a05) && !is.na(a05)) {
 #   unit change for 2015 and 2020: the change in total cost adjusted by
 #   throughput is used. 2024 has no percentage either: it is derived from an
 #   increase of 189 million USD over about 1,600 million and throughput up 2.4%.
-#   Details in raw_costo/20f_ypf_notas.md.
+#   Details in data/20f_ypf_notas.md.
 M[, `:=`(opex_usd_m3 = 5 * BBL_M3, fuente_opex = "PROVISORIO 5 USD/bbl (falta 20-F)")]
 if (file.exists(f20)) {
+  # December is the only month of 2004 in the model window, so the 2004 rate is the December value
   tc_a <- M[, .(tc = mean(tc_a3500_prom)), by = anio]         # annual average exchange rate (model window)
   tc_a <- rbind(tc_a, SN[anio %in% 2004:2013 & !anio %in% tc_a$anio,
                          .(tc = mean(tc_a3500_prom)), by = anio])[order(anio)]
@@ -1094,6 +1098,7 @@ if (file.exists(f20)) {
               "2016" = 1.442, "2017" = 1.211, "2018" = 1.315, "2019" = 1.918,
               "2020" = 1.182 * 44.1 / 37.4,  # +18.2% total cost, adjusted by throughput (COVID)
               "2021" = 1.346)
+  # The throughput ratio multiplies the increase in 2024 and the whole factor in 2015 and 2020
   gr_usd <- c("2022" = 1.251, "2023" = 1.100,
               "2024" = 1 + (189 / 1600) * (46.8 / 47.9))      # derived, see the note above
   op <- merge(exp0, tc_a, by = "anio")[, .(anio, opex_bbl = ps_bbl / tc)]

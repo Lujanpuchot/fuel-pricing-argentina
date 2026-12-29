@@ -1,13 +1,15 @@
 # 08_station_variables.R
 # Builds the station-level variables that describe each outlet's competitive
-# and cost environment. Each part writes its own file and none of them
-# modifies the analysis panel; they are merged into it by key when the
-# estimation sample is assembled.
+# and cost environment. Each section writes its own files and none of them
+# modifies the analysis panel. 12_estimation_sample.R uses the two files of
+# section 1. The other files are not read by a later script yet.
 #
-# Input:  the analysis panel and geocodificacion_final.csv
+# Input:  the analysis panel and geocodificacion_final.csv, plus the files
+#         listed at the top of each section
 # Output: one file per block of station variables, in DIR_INTERIM
 #
-# The parts are independent of each other.
+# Sections 3 and 6 read variables_refineria_marca.csv, which section 2 writes.
+# The other sections do not depend on each other.
 
 suppressPackageStartupMessages({
   library(data.table)
@@ -32,10 +34,10 @@ INT     <- DIR_INTERIM
 # Output: variables_espaciales_estacion.csv  one row per boca (outlet), time-invariant
 #           d_refineria_km      km to the nearest refinery (cost shifter)
 #         variables_espaciales_panel.csv     outlet x year
-#           d_rival_min         km to the nearest rival station
+#           d_rival_min         km to the nearest other outlet, of any brand
 #           d_rival_otra_marca  km to the nearest rival of another bandera (brand)
 #           d_ypf_min           km to the nearest YPF station (for the maverick channel)
-#           n_riv_1km/3km/5km   number of rivals within that radius
+#           n_riv_1km/3km/5km   number of other outlets within that radius, of any brand
 #           cobertura_exacta    % of outlets in the market-year with exact coordinates
 #
 # Both outputs are separate files keyed by nro_inscripcion; the analysis panel is
@@ -59,8 +61,8 @@ OUT_E <- file.path(DIR_INT, "variables_espaciales_estacion.csv")
 OUT_P <- file.path(DIR_INT, "variables_espaciales_panel.csv")
 
 # The eight refineries that supplied the domestic market over the sample. San
-# Lorenzo (Oil Combustibles) is needed to place the OIL brand family, and
-# leaving it out overstated the distance for stations in Santa Fe.
+# Lorenzo (Oil Combustibles) is needed to place the OIL brand family in section
+# 2, and leaving it out would overstate the distance for stations in Santa Fe.
 # Coordinates are at locality level, off by a few km. That is immaterial for
 # distances of hundreds of km, but should be checked before any finer use.
 REF <- data.table(
@@ -118,7 +120,10 @@ cob <- act[, .(cobertura_exacta = round(100*mean(exacta), 1), n_bocas = .N),
 
 ae <- merge(act[exacta == TRUE], exact[, .(nro_inscripcion, lat, lon)], by = "nro_inscripcion")
 anios <- sort(unique(ae$anio))
-# Test runs: set the environment variable ESP_N_ANIOS to keep only the last n years
+# Test runs: set the environment variable ESP_N_ANIOS to keep only the last n
+# years. A test run saves only those years in variables_espaciales_panel.csv,
+# the same file a full run writes. Run the script again without ESP_N_ANIOS
+# afterwards.
 .n_test <- suppressWarnings(as.integer(Sys.getenv("ESP_N_ANIOS", "0")))
 if (!is.na(.n_test) && .n_test > 0) { anios <- tail(anios, .n_test); cat("Test run, years:", paste(anios, collapse=","), "\n") }
 
@@ -163,7 +168,7 @@ print(res[, .(mediana_d_rival = round(median(d_rival_min, na.rm = TRUE), 2),
 #
 # Input:  geocodificacion_final.csv
 #         eess_all_cleaned7_alternative_sinceappearance_con_crosswalk.rds
-# Output: variables_refineria_marca.csv (station x year)
+# Output: variables_refineria_marca.csv (station x year x bandera)
 #
 # d_refineria_km, from section 1, is the distance to the nearest
 # refinery of any brand. A Shell station does not buy from YPF, though: the
@@ -177,7 +182,7 @@ print(res[, .(mediana_d_rival = round(median(d_rival_min, na.rm = TRUE), 2),
 #   Esso -> Axion (PAE)             -> Campana
 #   EG3 / Petrobras / Pampa -> Puma -> Bahía Blanca
 #   Refinor                         -> Campo Durán
-#   Oil Combustibles                -> San Lorenzo (an eighth refinery, added here)
+#   Oil Combustibles                -> San Lorenzo
 #   Unbranded and other brands      -> the nearest refinery of any brand (they buy
 #                                      in the wholesale market, not tied to a chain)
 #
@@ -192,7 +197,7 @@ norm <- function(x) toupper(trimws(iconv(as.character(x), "", "ASCII//TRANSLIT")
 
 # The eight refineries that supplied the domestic market over the sample. San
 # Lorenzo (Oil Combustibles) is needed to place the OIL brand family, and
-# leaving it out overstated the distance for stations in Santa Fe.
+# leaving it out would overstate the distance for stations in Santa Fe.
 # Coordinates are at locality level, off by a few km. That is immaterial for
 # distances of hundreds of km, but should be checked before any finer use.
 REF <- data.table(
@@ -238,7 +243,7 @@ act <- unique(b[canal_de_comercializacion == "Al público" & !is.na(bandera),
 rm(b); invisible(gc())
 act <- act[!is.na(anio)]
 act[, familia := familia_de(bandera)]
-cat("station-years with bandera:", nrow(act), "| families:\n")
+cat("station-year-bandera rows:", nrow(act), "| families:\n")
 print(act[, .N, by=familia][order(-N)])
 
 # Keep, for each station-year, the distance of its own family ----
@@ -256,7 +261,7 @@ setorder(res, nro_inscripcion, anio)
 fwrite(res, file.path(INT, "variables_refineria_marca.csv"), na="NA", bom=TRUE)
 
 # Summary and checks ----
-cat("\n[variables_refineria_marca.csv]", nrow(res), "station-year rows |",
+cat("\n[variables_refineria_marca.csv]", nrow(res), "station-year-bandera rows |",
     uniqueN(res$nro_inscripcion), "stations\n")
 cat("\nmedian distance to the own-brand refinery vs the nearest refinery of any brand, by family:\n")
 cmp <- merge(res, dfam[, .(nro_inscripcion, d_cualquiera = round(d_OTRAS,1))], by="nro_inscripcion")
@@ -275,7 +280,8 @@ print(mz[norm(provincia)=="MENDOZA", .(mediana_d_marca_km = round(median(d_refin
 #         centroides_localidad.csv, geocodificacion_final.csv,
 #         variables_refineria_marca.csv (from section 2)
 # Output: plantas_despacho_marca.csv     geocoded roster of plants, by year
-#         variables_planta_estacion.csv  station x year, with d_planta_marca_km
+#         variables_planta_estacion.csv  station x year x bandera (bandera is not
+#                                        saved), with d_planta_marca_km
 #
 # The wholesale data record each sale at the facility of the distributor
 # (`localidadbunker`): YPF sells from about 112 localities and Shell from about
@@ -366,7 +372,7 @@ fwrite(PL[, .(familia, localidadbunker, loc_geo, provincia, anio, vol_m3,
        file.path(INT, "plantas_despacho_marca.csv"), na="NA", bom=TRUE)
 cat("[plantas_despacho_marca.csv]", nrow(PL), "plant-year rows\n")
 
-# 3.3 d_planta_marca_km by station x year ----
+# 3.3 d_planta_marca_km by station x year x bandera ----
 G  <- fread(file.path(INT, "geocodificacion_final.csv"), encoding="UTF-8")
 FR <- fread(file.path(INT, "variables_refineria_marca.csv"), encoding="UTF-8")
 ex <- merge(G[precision=="exacta" & !is.na(lat), .(nro_inscripcion, slat=lat, slon=lon)],
@@ -399,7 +405,7 @@ R <- rbindlist(res)[, .(nro_inscripcion, anio, familia,
 setorder(R, nro_inscripcion, anio)
 fwrite(R, file.path(INT, "variables_planta_estacion.csv"), na="NA", bom=TRUE)
 
-cat("\n[variables_planta_estacion.csv]", nrow(R), "station-year rows\n")
+cat("\n[variables_planta_estacion.csv]", nrow(R), "station-year-bandera rows\n")
 cat("\nmedian distance to the own-brand plant vs the own-brand refinery, by family:\n")
 cmp <- merge(R, FR[, .(nro_inscripcion, anio, d_ref = d_refineria_marca_km)],
              by=c("nro_inscripcion","anio"))
@@ -421,7 +427,7 @@ print(cmp[!is.na(d_planta_marca_km),
 #
 # The geocoding file already has `tipo` (urbana/ruta), derived from the text of
 # the address; the geometric version is a better product characteristic for the
-# demand model. The script ends with a cross-tabulation of the two flags.
+# demand model. Section 4.4 prints a cross-tabulation of the two flags.
 #
 # Road network: OSM ways of Argentina with highway in {motorway, trunk, primary}
 # (roughly freeways, national routes and the main provincial routes), downloaded
@@ -664,5 +670,3 @@ print(R[match==TRUE, .(n=.N, con_tienda=sum(tienda,na.rm=TRUE),
                        pct=round(100*mean(tienda,na.rm=TRUE),1)), by=familia])
 cat("\nofficial vertical form (YPF RED_PROPIA / AXION MOSO):\n")
 print(R[match==TRUE & !is.na(forma_vertical), .N, by=.(familia, forma_vertical)][order(familia,-N)])
-cat("\nCNG check: locator vs dual type from the address (YPF+AXION+PUMA sample)\n")
-

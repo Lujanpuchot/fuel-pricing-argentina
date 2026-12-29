@@ -7,8 +7,8 @@ distance to the department:
     z_mt = sum_r q_rt / d_mr  /  sum_r qbar_rt / d_mr  -  1
 
 q_rt is the crude processed by refinery r in quarter t, qbar_rt the mean of the
-same quarter in the year before and the year after (the rule market size
-follows in 11_demand_sample.R) and d_mr the distance in km from the department
+same quarter in the year before and the year after (the two quarters market
+size also uses in 11_demand_sample.R) and d_mr the distance in km from the department
 centroid to the refinery. A refinery thus counts in proportion to its normal
 runs over its distance, so a small plant next door does not outweigh La Plata.
 z is zero in a normal quarter and negative when nearby refineries ran less

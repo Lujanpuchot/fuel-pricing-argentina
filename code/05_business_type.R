@@ -300,7 +300,7 @@ flags_prod[, tipo_inferido := fifelse(
 # by year and over the whole sample
 est_diag <- dt[
   tipo_negocio_norm == "estacion de servicio"
-][flags_prod, on = .(nro_inscripcion, periodo_dt)]
+][flags_prod, on = .(nro_inscripcion, periodo_dt), nomatch = NULL]
 
 est_infer_global <- est_diag[
   , .(n_boca_mes = uniqueN(paste(nro_inscripcion, periodo_dt))),
@@ -912,7 +912,8 @@ if (length(drop_cols) > 0) {
 # in 2004 as well. "Since first appearance" switches a feature (GNC, GLPA, PRVE)
 # on from the first month the station reports it, so the type does not revert
 # when a product is missing in a later month: it moves forward, and only when a
-# feature first appears.
+# feature first appears. Both versions only recode the rows that carry the
+# generic label, and a detailed label from the source is kept.
 #
 # Both versions are built on the same dt and end up as two columns,
 # tipo_negocio_h_ever and tipo_negocio_h_since, which the checks at the end
@@ -1246,10 +1247,15 @@ if (length(drop_cols) > 0) {
 # 7. Save cleaned7: tipo_negocio = since-appearance version ----
 
 # The analysis panel. Of the versions built above, tipo_negocio keeps the one
-# from part 6, "since first appearance": constant within an outlet except when
-# the outlet starts reporting a new product, and never crediting it with a
-# product before that month. The monthly version and "ever" are dropped from the
-# file, so what the rest of the pipeline reads as tipo_negocio is that one; the
+# from part 6, "since first appearance": in the months the source leaves
+# generic, constant within an outlet except when the outlet starts reporting a
+# new product, and never crediting it with GNC or GLPA before the month it
+# first reports that product. Liquids are the default: an outlet that sells
+# liquids at some point gets the type "liquids only" in every generic month that
+# no other rule reaches, including the months before its first liquid report
+# (rule 6). Where the source gives a detailed label, that label is kept. The
+# monthly version and "ever" are dropped from the file, so what the rest of the
+# pipeline reads as tipo_negocio is the "since first appearance" version; the
 # source label stays in tipo_negocio_raw.
 
 # Uses eess_all_cleaned7_alternative_sinceappearance from part 6
